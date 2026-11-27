@@ -1,6 +1,6 @@
 # Wokwi examples for VS Code
 
-Copies of the Wokwi examples in `../examples/` (`ex01`–`ex04`, `ex07`–`ex16`, `ex18`, `ex19`, `ex21`, `ex22`) that run in the
+Copies of the Wokwi examples in `../examples/` (`ex01`–`ex04`, `ex07`–`ex16`, `ex18`, `ex19`, `ex21`–`ex25`) that run in the
 **Wokwi for VS Code** extension instead of the browser simulator on wokwi.com, plus the Rust examples
 `ex17` and `ex20`, which exist only here (see [C, MicroPython and Rust on the Pico](#c-micropython-and-rust-on-the-pico-ex15ex20)).
 
@@ -269,7 +269,7 @@ What to look for:
 
 ## C, MicroPython and Rust on the Pico (ex15–ex20)
 
-Examples for chapters 8 and 9 (realtime behaviour of C, Python and Rust). They run on the
+Examples for chapters 9 and 10 (realtime behaviour of C, Python and Rust). They run on the
 **Raspberry Pi Pico** (RP2040), because only this board runs all three languages in Wokwi.
 Each experiment exists three times, with the same job, pins, DIP switches and output format:
 
@@ -309,7 +309,7 @@ MicroPython 18–25 µs (hard IRQ); a long critical section raises it to 89/80/1
 
 ## Realtime patterns (ex21)
 
-`ex21_active_object` (Uno, FreeRTOS, chapter 10): pedestrian crossing. Buttons *walk* (pin 2) and
+`ex21_active_object` (Uno, FreeRTOS, chapter 11): pedestrian crossing. Buttons *walk* (pin 2) and
 *emergency* (pin 3) → ISR → lock-free ring buffer → controller task. DIP switch 1 OFF: active object
 (event-driven state machine, emergency handled at once). ON: blocking sequence with `vTaskDelay()`
 (emergency handled up to 5 s late). LEDs: car red/yellow/green = pins 5/6/7, walk = pin 8.
@@ -360,6 +360,40 @@ What to look for in the waveform of task set 1, starting at a tick 16k (all thre
 - RM: A runs its 36 ms at the start of each of its periods, B and C fill the gaps. C is preempted by A and finishes after 119 ms.
 - SRTF: B (20 ms) and C (24 ms) run first, A starts after 44 ms and is not finished at 64 ms: miss.
   Short jobs get the best response times, but the policy does not know deadlines.
+
+## Networking on the ESP32 (ex23–ex25)
+
+Examples for chapter 8 (TCP/IP and UDP). ESP32 DevKit with the Arduino core 3.x (pioarduino platform; the
+first build downloads it, several minutes). Wokwi for VS Code simulates the merged image
+`.pio/build/esp32/firmware.factory.bin`. The ESP32 connects to the simulated access point `Wokwi-GUEST`;
+the built-in **private gateway** of the extension forwards its traffic to your PC's network and the Internet.
+
+| Folder | What it does | Controls |
+|--------|--------------|----------|
+| `ex23_net_addressing` | prints MAC, IP, netmask, gateway, DNS; then commands on the serial monitor: `mac <addr>`, `ip <addr>/<prefix>`, `route <addr>`, `send <addr>` (UDP + ARP table), `arp`, `dns <name>`, `show` | type in the serial monitor |
+| `ex24_loopback_ipc` | two tasks talk over UDP / TCP on 127.0.0.1 (or a FreeRTOS queue); latency min/avg/max and losses every 2 s | DIP 1 UDP/TCP, 2 Nagle + two writes, 3 burst of 16 + slow receiver, 4 queue |
+| `ex25_remote_echo` | NTP (UDP) round trips, TCP handshake time; TCP echo server on port 7; optional echo to the PC every 50 ms | DIP 2 ON at start: echo to `host.wokwi.internal:5005`, DIP 1 UDP/TCP |
+
+`ex25` with the PC: start the echo server of `../examples/ex26_host_ipc` first (`python3 echo_server.py`).
+The ESP32 reaches the PC as `host.wokwi.internal`. In the other direction `wokwi.toml` forwards
+`localhost:8180` to port 7 of the ESP32:
+
+```
+[[net.forward]]
+from = "localhost:8180"
+to = "target:7"
+```
+
+so `./rtt_client tcp localhost 8180` (in `../examples/ex26_host_ipc`) measures round trips to the simulated ESP32.
+`ping` does not work: the Wokwi gateway does not forward ICMP.
+
+`ex26_host_ipc` is not a Wokwi example: a C client and a Python echo server for UDP, TCP and Unix sockets on
+the PC (`../examples/ex26_host_ipc/run_all.sh`, Linux or macOS; on Windows use WSL).
+
+> Status (2026-11-27): ex23, ex24 (all switch settings) and the NTP/TCP part of ex25 were run with wokwi-cli;
+> the numbers in chapter 8 come from these runs. The echo to the PC and the port forwarding of ex25 need the
+> private gateway of the extension and were not run yet. With wokwi-cli, traffic to `host.wokwi.internal` made
+> the cloud simulation drop the connection, so leave DIP switch 2 off there.
 
 ## Command line (without VS Code)
 

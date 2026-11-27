@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "author": "Realtime Programming",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-esp32-devkit-c-v4",
+      "id": "esp",
+      "top": 0,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-logic-analyzer",
+      "id": "logic1",
+      "top": 250,
+      "left": 160,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-dip-switch-8",
+      "id": "sw1",
+      "top": -90,
+      "left": 160,
+      "attrs": {}
+    }
+  ],
+  "connections": [
+    [
+      "esp:TX",
+      "$serialMonitor:RX",
+      "",
+      []
+    ],
+    [
+      "esp:RX",
+      "$serialMonitor:TX",
+      "",
+      []
+    ],
+    [
+      "esp:18",
+      "logic1:D0",
+      "green",
+      []
+    ],
+    [
+      "esp:19",
+      "logic1:D1",
+      "blue",
+      []
+    ],
+    [
+      "esp:GND.2",
+      "logic1:GND",
+      "black",
+      []
+    ],
+    [
+      "sw1:1a",
+      "esp:32",
+      "gray",
+      []
+    ],
+    [
+      "sw1:1b",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "sw1:2a",
+      "esp:33",
+      "gray",
+      []
+    ],
+    [
+      "sw1:2b",
+      "esp:GND.1",
+      "black",
+      []
+    ]
+  ],
+  "dependencies": {}
+}

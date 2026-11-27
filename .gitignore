@@ -12,3 +12,4 @@ RTP-Master24.pptx
 FreeRTOS.zip
 pptx/.venv/
 __pycache__/
+examples/ex26_host_ipc/rtt_client

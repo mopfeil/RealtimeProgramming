@@ -58,12 +58,18 @@ Examples:
   - `ex12_mars_pathfinder`: the Mars Pathfinder priority inversion (bus, watchdog, comm and meteo task), binary semaphore vs. mutex with priority inheritance
   - `ex13_queue_isr`: timer ISR → queue → filter task → queue → log task; priorities, timeouts, lost samples
   - `ex14_deadlock`: two mutexes in opposite order, fixed lock order, timeout with back-off
-- `ex15`–`ex20`: realtime behaviour of C, MicroPython and Rust (chapters `08-languages-execution.tex`, `09-languages-concurrency.tex`) on the Raspberry Pi Pico; each experiment in all three languages with the same pins, DIP switches and output:
+- `ex15`–`ex20`: realtime behaviour of C, MicroPython and Rust (chapters `09-languages-execution.tex`, `10-languages-concurrency.tex`) on the Raspberry Pi Pico; each experiment in all three languages with the same pins, DIP switches and output:
   - `ex15_c_jitter`, `ex16_py_jitter`, `ex17_rust_jitter`: periodic job every 2 ms; execution time, heap vs. fixed buffers, MicroPython garbage collection, relative vs. absolute timing
   - `ex18_c_isr_shared`, `ex19_py_irq`, `ex20_rust_isr`: PWM edge → interrupt → 8-word sample shared with the main loop; torn copies, long vs. short critical section, interrupt latency (read from the PWM counter); MicroPython hard/soft IRQ and allocation in the handler; Rust `Mutex<RefCell<_>>` vs. `static mut`, and `examples/race.rs`, which the compiler rejects
   - C and MicroPython (`sketch.ino`/`main.py`) also run on wokwi.com (Pi Pico project). The Rust examples need a local build and exist only in `examples_vscode/`.
-- `ex21_active_object`: realtime patterns (chapter `10-rt-patterns.tex`): ISR → lock-free ring buffer → active object (event-driven state machine) vs. a blocking sequence with `vTaskDelay()`; emergency stop response 0 ms vs. several seconds
+- `ex21_active_object`: realtime patterns (chapter `11-rt-patterns.tex`): ISR → lock-free ring buffer → active object (event-driven state machine) vs. a blocking sequence with `vTaskDelay()`; emergency stop response 0 ms vs. several seconds
 - `ex22_scheduling_policies`: scheduling (chapter `07-scheduling.tex`): the same three periodic tasks under FreeRTOS time slicing, rate monotonic, shortest remaining time first and EDF (DIP switches 1/2); DIP switch 3 selects a second task set (two tasks, 91 %) for which RM misses a deadline and EDF does not; the last three are emulated by a dispatcher task that changes the task priorities. Serial output: deadline misses and response times per task
+- `ex23`–`ex26`: networking with TCP/IP and UDP (chapter `08-networking.tex`), ESP32 with Wi-Fi in Wokwi:
+  - `ex23_net_addressing`: MAC and IPv4 addressing, subnet, routing decision, ARP, DNS; interactive commands on the serial monitor
+  - `ex24_loopback_ipc`: two tasks communicate over UDP and TCP on 127.0.0.1 vs. a FreeRTOS queue; Nagle + delayed ACK (DIP 2), burst overload: UDP loses, TCP stalls (DIP 3)
+  - `ex25_remote_echo`: NTP round trip and offset, TCP handshake time, echo client to the PC (`host.wokwi.internal`) and echo server with port forwarding (Wokwi for VS Code)
+  - `ex26_host_ipc`: not a Wokwi example; C client and Python echo server on the PC (UDP, TCP, TCP with Nagle, Unix socket), `run_all.sh`
+  - `net_addressing.html`: interactive page (MAC decoder, subnet calculator, longest prefix match, NAT/port forwarding), published at <https://claude.ai/artifact/VqT8USR6z6M9vvYcV8eqF1>
 - `ex07_time_slicer`: binary time slicer without RTOS (TimerOne library), chapter `03-time-slicer.tex`. D0–D2 = pins 13/12/11 (slot jobs), D3 = pin 10 (ISR active); DIP switch 1 makes slot 2 longer than a time slice. Based on <https://wokwi.com/projects/414976138190111745>.
 
 ## EdSim51 examples (8051 assembler)
@@ -78,6 +84,8 @@ Both folders also contain a version for the browser simulator <https://schweigi.
 That CPU has no timer, interrupts or input pins, so the subroutine `tick` emulates timer and interrupt logic (called once per loop pass, period 10 ticks).
 Paste the file into the editor, edit `NWORK` (4 = short work, 25 = long work), press *Assemble* and *Run* (speed 256 Hz or more).
 The console shows a tick timeline (example 5) or SETPOINT plus a nesting-depth bar (example 6).
+
+> Status of `ex23`–`ex26` (2026-11-27): ex23, ex24 (all switch settings) and the NTP/TCP part of ex25 run with wokwi-cli, ex26 run on Linux; the numbers in chapter 8 come from these runs. The echo/port-forwarding part of ex25 (needs the VS Code private gateway) has not been run.
 
 > Status of `ex22` (2026-11-13): built with PlatformIO and run with wokwi-cli in all eight settings of switches 1–3; the numbers in chapter 7 come from these runs. Not yet run inside the VS Code extension or on wokwi.com.
 >

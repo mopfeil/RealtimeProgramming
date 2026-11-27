@@ -1,0 +1,491 @@
+<title>Network Addressing Lab</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: a bench of four instruments, each a panel with input on top and the decoded bits below. */
+:root {
+  --bg: #f3f5f8;
+  --panel: #ffffff;
+  --fg: #17202b;
+  --muted: #5b6878;
+  --line: #d5dce5;
+  --accent: #1c5fb8;      /* network part, links, focus */
+  --host: #b4630a;        /* host part */
+  --ok: #1d7a46;
+  --bad: #b3261e;
+  --chip: #e7edf5;
+  --code-bg: #eef2f7;
+  --f-display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11161d; --panel: #18202a; --fg: #e3e9f0; --muted: #95a3b4; --line: #2c3846;
+    --accent: #6fa8f5; --host: #f0a85a; --ok: #5cc98a; --bad: #f2867e; --chip: #223040; --code-bg: #1f2a36;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11161d; --panel: #18202a; --fg: #e3e9f0; --muted: #95a3b4; --line: #2c3846;
+  --accent: #6fa8f5; --host: #f0a85a; --ok: #5cc98a; --bad: #f2867e; --chip: #223040; --code-bg: #1f2a36;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--f-body); font-size: 15px; line-height: 1.5;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 28px 48px;
+}
+.wrap { max-width: 1080px; margin: 0 auto; display: grid; gap: 22px; }
+header h1 { font-family: var(--f-display); font-size: 1.9rem; margin: 0; letter-spacing: 0.01em; text-wrap: balance; }
+header p { margin: 4px 0 0; color: var(--muted); max-width: 70ch; }
+nav { display: flex; flex-wrap: wrap; gap: 8px; }
+nav a {
+  font-family: var(--f-mono); font-size: 0.82rem; color: var(--accent); text-decoration: none;
+  border: 1px solid var(--line); border-radius: 4px; padding: 3px 9px; background: var(--panel);
+}
+nav a:hover, nav a:focus-visible { border-color: var(--accent); outline: none; }
+section.panel {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 18px 20px 20px; display: grid; gap: 14px; min-width: 0;
+}
+.panel h2 { font-family: var(--f-display); font-size: 1.25rem; margin: 0; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.panel h2 .layer { font-family: var(--f-mono); font-size: 0.72rem; color: var(--muted); font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; }
+.panel > p.lead { margin: 0; color: var(--muted); max-width: 75ch; }
+.row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; }
+label { display: grid; gap: 4px; font-size: 0.8rem; color: var(--muted); letter-spacing: 0.02em; }
+input[type=text], select {
+  font-family: var(--f-mono); font-size: 0.95rem; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 4px; padding: 6px 9px; min-width: 0;
+}
+input[type=text]:focus-visible, select:focus-visible, button:focus-visible, input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input[type=range] { accent-color: var(--accent); width: 220px; max-width: 100%; }
+button {
+  font: 500 0.85rem var(--f-body); color: var(--fg); background: var(--chip); border: 1px solid var(--line);
+  border-radius: 4px; padding: 6px 12px; cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+.examples { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.8rem; color: var(--muted); }
+.examples button { font-family: var(--f-mono); font-size: 0.75rem; padding: 2px 8px; }
+.scroll { overflow-x: auto; min-width: 0; }
+.bits { display: inline-flex; gap: 10px; font-family: var(--f-mono); padding-bottom: 4px; }
+.octet { display: grid; gap: 3px; justify-items: center; }
+.octet .cells { display: flex; gap: 2px; }
+.cell {
+  width: 1.45em; height: 1.75em; display: grid; place-items: center; border-radius: 3px;
+  font-size: 0.85rem; border: 1px solid var(--line); background: var(--bg); font-variant-numeric: tabular-nums;
+}
+.cell.net { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.cell.host { background: color-mix(in srgb, var(--host) 16%, var(--panel)); border-color: color-mix(in srgb, var(--host) 45%, var(--line)); }
+.cell.mark { outline: 2px solid var(--host); outline-offset: 1px; }
+.octet .val { font-size: 0.78rem; color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.8rem; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 0.9em; height: 0.9em; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.legend .n::before { background: color-mix(in srgb, var(--accent) 35%, var(--panel)); }
+.legend .h::before { background: color-mix(in srgb, var(--host) 35%, var(--panel)); }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; min-width: 0; }
+dl.facts dt { color: var(--muted); font-size: 0.85rem; }
+dl.facts dd { margin: 0; font-family: var(--f-mono); font-size: 0.9rem; overflow-wrap: anywhere; min-width: 0; }
+.pill { display: inline-block; font-family: var(--f-body); font-size: 0.75rem; padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--fg); margin-left: 6px; }
+.pill.ok { background: color-mix(in srgb, var(--ok) 18%, var(--panel)); color: var(--ok); }
+.pill.bad { background: color-mix(in srgb, var(--bad) 16%, var(--panel)); color: var(--bad); }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+.cols > * { min-width: 0; }
+table { border-collapse: collapse; font-size: 0.88rem; width: 100%; }
+th, td { text-align: left; padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-weight: 500; color: var(--muted); font-size: 0.78rem; letter-spacing: 0.03em; }
+td.mono, td .mono { font-family: var(--f-mono); }
+tr.match td { color: var(--accent); }
+tr.win td { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); font-weight: 600; color: var(--fg); }
+tr.drop td { color: var(--bad); }
+.x { background: none; border: none; color: var(--muted); padding: 0 4px; cursor: pointer; font-size: 1rem; }
+.x:hover { color: var(--bad); }
+.verdict { font-size: 0.95rem; padding: 10px 12px; border-radius: 4px; background: var(--code-bg); font-family: var(--f-mono); overflow-wrap: anywhere; }
+.verdict b { font-family: var(--f-body); }
+.log { font-family: var(--f-mono); font-size: 0.8rem; background: var(--code-bg); border-radius: 4px; padding: 8px 10px; display: grid; gap: 2px; max-height: 13em; overflow: auto; }
+.log .bad { color: var(--bad); } .log .ok { color: var(--ok); }
+footer { color: var(--muted); font-size: 0.8rem; }
+@media (prefers-reduced-motion: no-preference) { tr.win td { transition: background 0.2s; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Network Addressing Lab</h1>
+    <p>Companion to the chapter on TCP/IP and UDP of the Realtime Programming lecture and to the Wokwi example <code>ex23_net_addressing</code>. Each panel decodes one step a packet goes through: the MAC address on the link, the IPv4 subnet, the routing decision, and the address translation at the edge of the local network.</p>
+  </header>
+  <nav aria-label="Panels">
+    <a href="#mac">MAC address</a><a href="#subnet">IPv4 subnet</a><a href="#route">Routing</a><a href="#nat">NAT and port forwarding</a>
+  </nav>
+
+  <!-- ===================================================== MAC -->
+  <section class="panel" id="mac">
+    <h2>MAC address decoder <span class="layer">Layer 2 · 48 bits</span></h2>
+    <p class="lead">The two lowest bits of the first octet say whether the address is unicast or group (I/G) and whether the manufacturer or software assigned it (U/L). Ethernet sends each octet least significant bit first, so the I/G bit is the first bit on the wire.</p>
+    <div class="row">
+      <label for="macIn">MAC address<input type="text" id="macIn" value="24:0a:c4:00:01:10" size="20" spellcheck="false"></label>
+      <div class="examples">Examples:
+        <button data-mac="24:0a:c4:00:01:10">ESP32 in Wokwi</button>
+        <button data-mac="42:13:37:55:aa:01">Wokwi access point</button>
+        <button data-mac="ff:ff:ff:ff:ff:ff">broadcast</button>
+        <button data-mac="01:00:5e:00:00:fb">mDNS multicast</button>
+        <button data-mac="33:33:00:00:00:01">IPv6 all nodes</button>
+        <button data-mac="b8:27:eb:12:34:56">Raspberry Pi</button>
+      </div>
+    </div>
+    <div class="scroll"><div class="bits" id="macBits"></div></div>
+    <div class="cols">
+      <dl class="facts" id="macFacts"></dl>
+      <div>
+        <div class="row">
+          <label for="mcIn">IPv4 multicast group → MAC<input type="text" id="mcIn" value="224.0.0.251" size="16" spellcheck="false"></label>
+        </div>
+        <p id="mcOut" class="verdict" style="margin:8px 0 0"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================== Subnet -->
+  <section class="panel" id="subnet">
+    <h2>IPv4 subnet calculator <span class="layer">Layer 3 · 32 bits</span></h2>
+    <p class="lead">The prefix length splits the address into network bits (blue) and host bits (amber). Network = address AND mask, broadcast = network OR inverted mask.</p>
+    <div class="row">
+      <label for="ipIn">IPv4 address<input type="text" id="ipIn" value="192.168.17.77" size="16" spellcheck="false"></label>
+      <label for="pfx">Prefix length: <b id="pfxOut">/20</b><input type="range" id="pfx" min="0" max="32" value="20"></label>
+      <label for="ip2In">Is this address in the same subnet?<input type="text" id="ip2In" value="192.168.31.200" size="16" spellcheck="false"></label>
+    </div>
+    <div class="examples">Examples:
+      <button data-ip="10.13.37.2/24">ESP32 in Wokwi (VS Code, CLI)</button>
+      <button data-ip="10.10.0.2/24">ESP32 on wokwi.com</button>
+      <button data-ip="172.20.130.9/19">Exercise 1</button>
+      <button data-ip="169.254.17.3/16">no DHCP answer</button>
+      <button data-ip="100.72.1.9/10">carrier-grade NAT</button>
+      <button data-ip="192.168.1.1/30">point-to-point /30</button>
+    </div>
+    <div class="scroll"><div class="bits" id="ipBits"></div></div>
+    <div class="legend"><span class="n">network part</span><span class="h">host part</span></div>
+    <div class="scroll"><div class="bits" id="maskBits"></div></div>
+    <dl class="facts" id="ipFacts"></dl>
+  </section>
+
+  <!-- ===================================================== Routing -->
+  <section class="panel" id="route">
+    <h2>Routing table, longest prefix match <span class="layer">Layer 3 · next hop</span></h2>
+    <p class="lead">For every packet the host looks for all routes whose prefix contains the destination and takes the longest one. The next hop is either the destination itself (on-link) or a router; the link layer then needs the MAC address of that next hop, found with ARP.</p>
+    <div class="row">
+      <label for="dstIn">Destination<input type="text" id="dstIn" value="10.8.4.20" size="16" spellcheck="false"></label>
+      <div class="examples">Try:
+        <button data-dst="8.8.8.8">8.8.8.8</button>
+        <button data-dst="192.168.1.77">192.168.1.77</button>
+        <button data-dst="10.8.4.20">10.8.4.20</button>
+        <button data-dst="10.8.200.1">10.8.200.1</button>
+        <button data-dst="172.17.0.2">172.17.0.2</button>
+      </div>
+    </div>
+    <div class="scroll">
+      <table id="rtTable">
+        <thead><tr><th>Destination</th><th>Prefix</th><th>Via</th><th>Interface</th><th>Matches?</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <form class="row" id="rtAdd">
+      <label for="rtDst">New route<input type="text" id="rtDst" placeholder="10.8.200.0/24" size="16" spellcheck="false"></label>
+      <label for="rtVia">via (empty = on-link)<input type="text" id="rtVia" placeholder="192.168.1.254" size="16" spellcheck="false"></label>
+      <label for="rtIf">interface<input type="text" id="rtIf" value="wlan0" size="8" spellcheck="false"></label>
+      <button type="submit">Add route</button>
+      <button type="button" id="rtReset">Reset table</button>
+    </form>
+    <p class="verdict" id="rtVerdict"></p>
+  </section>
+
+  <!-- ===================================================== NAT -->
+  <section class="panel" id="nat">
+    <h2>NAT router and port forwarding <span class="layer">Layers 3–4 · address and port</span></h2>
+    <p class="lead">The router rewrites the private source address and port of outgoing packets and remembers the pair. An answer from outside finds the entry and is translated back. A connection that starts outside finds no entry and is dropped, unless a static port forwarding rule exists.</p>
+    <div class="cols">
+      <div style="display:grid; gap:10px">
+        <div class="row">
+          <label for="natHost">Inside host<select id="natHost">
+            <option value="192.168.1.50">ESP32 192.168.1.50</option>
+            <option value="192.168.1.20">PC 192.168.1.20</option>
+          </select></label>
+          <label for="natSrv">Remote server<select id="natSrv">
+            <option value="93.184.216.34:123/UDP">NTP 93.184.216.34:123 UDP</option>
+            <option value="104.20.23.154:80/TCP">HTTP 104.20.23.154:80 TCP</option>
+            <option value="5.196.95.208:1883/TCP">MQTT 5.196.95.208:1883 TCP</option>
+          </select></label>
+          <button class="primary" id="natOut">Send packet out</button>
+        </div>
+        <div class="row">
+          <label for="natInPort">Incoming to public port<input type="text" id="natInPort" value="8180" size="6"></label>
+          <button id="natIn">Packet arrives from outside</button>
+          <button id="natAge">Let 5 minutes pass</button>
+        </div>
+        <div class="row">
+          <label><span><input type="checkbox" id="natFwd" checked> Port forwarding 8180 → 192.168.1.20:7 (TCP)</span></label>
+        </div>
+      </div>
+      <div class="scroll">
+        <table id="natTable">
+          <thead><tr><th>Inside</th><th>Outside (203.0.113.7)</th><th>Remote</th><th>Proto</th><th>Idle</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="log" id="natLog" aria-live="polite"></div>
+  </section>
+
+  <footer>Addresses 203.0.113.0/24 are reserved for documentation (RFC 5737). The vendor list holds only a few example OUIs; the full registry is published by the IEEE.</footer>
+</div>
+
+<script>
+// ------------------------------------------------------------ helpers
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function parseIp(s) {
+  const m = String(s).trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null;
+  const o = m.slice(1).map(Number);
+  if (o.some((x) => x > 255)) return null;
+  return ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
+}
+const ipStr = (v) => [24, 16, 8, 0].map((s) => (v >>> s) & 255).join(".");
+const maskOf = (p) => (p === 0 ? 0 : (0xffffffff << (32 - p)) >>> 0);
+
+function kind(a) {
+  const t8 = a >>> 24;
+  if (t8 === 10 || (a >>> 20) === 0xac1 || (a >>> 16) === 0xc0a8) return ["private (RFC 1918)", "not routed in the Internet"];
+  if (t8 === 127) return ["loopback", "this host"];
+  if ((a >>> 16) === 0xa9fe) return ["link-local", "set by the host itself when DHCP does not answer"];
+  if ((a >>> 22) === ((100 << 2) | 1)) return ["shared address space", "carrier-grade NAT of a provider"];
+  if ((a >>> 28) === 0xe) return ["multicast", "224.0.0.0/4, one sender, many receivers"];
+  if (a === 0xffffffff) return ["limited broadcast", "all hosts of the local link"];
+  if (t8 === 0) return ["this network", "0.0.0.0/8, only as source before an address is known"];
+  if ((a >>> 8) === 0xcb0071 || (a >>> 8) === 0xc00002 || (a >>> 8) === 0xc63364) return ["documentation", "RFC 5737 example range"];
+  if (t8 >= 240) return ["reserved", "240.0.0.0/4"];
+  return ["public", "globally routed"];
+}
+
+function bitGrid(el, v, nbits, classify, octets) {
+  let html = "";
+  for (let o = 0; o < octets; o++) {
+    html += '<div class="octet"><div class="cells">';
+    let val = 0;
+    for (let b = 0; b < 8; b++) {
+      const i = o * 8 + b;
+      const bit = typeof v === "function" ? v(i) : (v >>> (nbits - 1 - i)) & 1;
+      val = (val << 1) | bit;
+      html += `<span class="cell ${classify(i)}">${bit}</span>`;
+    }
+    html += `</div><span class="val">${typeof v === "function" ? val.toString(16).padStart(2, "0") : val}</span></div>`;
+  }
+  el.innerHTML = html;
+}
+
+// ------------------------------------------------------------ MAC
+const OUI = {
+  "24:0a:c4": "Espressif", "30:ae:a4": "Espressif", "b8:27:eb": "Raspberry Pi Foundation",
+  "dc:a6:32": "Raspberry Pi Trading", "00:1b:21": "Intel", "00:0c:29": "VMware",
+  "00:80:41": "Siemens", "00:1d:9c": "Rockwell Automation", "00:0e:8c": "Siemens",
+  "01:00:5e": "IANA: IPv4 multicast", "00:00:5e": "IANA",
+};
+
+function decodeMac() {
+  const raw = $("macIn").value.trim().toLowerCase();
+  const parts = raw.split(/[:\-.]/).filter(Boolean);
+  let bytes = null;
+  if (parts.length === 6 && parts.every((p) => /^[0-9a-f]{1,2}$/.test(p))) bytes = parts.map((p) => parseInt(p, 16));
+  else if (/^[0-9a-f]{12}$/.test(raw.replace(/[^0-9a-f]/g, ""))) bytes = raw.replace(/[^0-9a-f]/g, "").match(/../g).map((h) => parseInt(h, 16));
+  const facts = $("macFacts");
+  if (!bytes) {
+    $("macBits").innerHTML = "";
+    facts.innerHTML = '<dt>input</dt><dd><span class="pill bad">not a MAC address</span> write six octets, e.g. 24:0a:c4:00:01:10</dd>';
+    return;
+  }
+  const bit = (i) => (bytes[i >> 3] >> (7 - (i & 7))) & 1;
+  bitGrid($("macBits"), bit, 48, (i) => (i === 6 || i === 7 ? "mark" : i < 24 ? "net" : "host"), 6);
+  const ig = bytes[0] & 1, ul = (bytes[0] >> 1) & 1;
+  const bc = bytes.every((b) => b === 255);
+  const hex = bytes.map((b) => b.toString(16).padStart(2, "0"));
+  const oui = hex.slice(0, 3).join(":");
+  let rows = [
+    ["normalized", hex.join(":")],
+    ["first octet", `0x${hex[0]} = ${bytes[0].toString(2).padStart(8, "0")} (bit 1 = U/L, bit 0 = I/G, outlined)`],
+    ["I/G bit", bc ? '1 <span class="pill">broadcast: every station</span>' : ig ? '1 <span class="pill">group: multicast</span>' : '0 <span class="pill ok">individual: unicast</span>'],
+    ["U/L bit", ul ? '1 <span class="pill">locally administered</span> set by software: VM, container, random MAC, virtual access point' : '0 <span class="pill ok">universally administered</span> OUI registered with the IEEE'],
+  ];
+  if (!bc) rows.push(["OUI (blue)", `${oui} → ${esc(OUI[oui] || (ul ? "not an OUI (local address)" : "not in this short list"))}`]);
+  if (!bc && !ul && !ig) rows.push(["device part (amber)", hex.slice(3).join(":") + " assigned by the manufacturer"]);
+  if (oui === "01:00:5e" && !(bytes[3] & 0x80)) rows.push(["IPv4 group", `224-239.${bytes[3] & 0x7f}.${bytes[4]}.${bytes[5]} (32 groups share this MAC: 5 bits of the group address are lost)`]);
+  if (hex[0] === "33" && hex[1] === "33") rows.push(["IPv6 group", `ff..::${hex[2]}${hex[3]}:${hex[4]}${hex[5]} (low 32 bits of the IPv6 multicast address)`]);
+  facts.innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+}
+
+function mcastMac() {
+  const a = parseIp($("mcIn").value);
+  const out = $("mcOut");
+  if (a === null || (a >>> 28) !== 0xe) { out.innerHTML = "<b>Enter an address from 224.0.0.0 to 239.255.255.255.</b>"; return; }
+  const low = a & 0x7fffff;
+  const mac = [0x01, 0x00, 0x5e, (low >> 16) & 0x7f, (low >> 8) & 255, low & 255].map((b) => b.toString(16).padStart(2, "0")).join(":");
+  out.innerHTML = `${ipStr(a)} → <b>${mac}</b> &nbsp; 01:00:5e + lowest 23 bits of the group address`;
+}
+
+// ------------------------------------------------------------ Subnet
+function calcSubnet() {
+  const p = +$("pfx").value;
+  $("pfxOut").textContent = "/" + p;
+  const a = parseIp($("ipIn").value);
+  const facts = $("ipFacts");
+  if (a === null) {
+    $("ipBits").innerHTML = ""; $("maskBits").innerHTML = "";
+    facts.innerHTML = '<dt>input</dt><dd><span class="pill bad">not an IPv4 address</span> four numbers 0–255, e.g. 192.168.17.77</dd>';
+    return;
+  }
+  const m = maskOf(p), net = (a & m) >>> 0, bc = (net | ~m) >>> 0;
+  const cls = (i) => (i < p ? "net" : "host");
+  bitGrid($("ipBits"), a, 32, cls, 4);
+  bitGrid($("maskBits"), m, 32, cls, 4);
+  const [k, kd] = kind(a);
+  const hosts = p >= 31 ? (p === 31 ? "2 (point-to-point link, RFC 3021)" : "1 (a single host route)") : `${ipStr(net + 1)} – ${ipStr(bc - 1)}  (${(bc - net - 1).toLocaleString("en-US")} usable)`;
+  const rows = [
+    ["address", `${ipStr(a)}/${p} <span class="pill">${k}</span> ${kd}`],
+    ["netmask (lower row)", `${ipStr(m)}  =  0x${m.toString(16).padStart(8, "0")}`],
+    ["network", ipStr(net)],
+    ["broadcast", ipStr(bc)],
+    ["hosts", hosts],
+  ];
+  if (p < 31 && a === net) rows.push(["note", '<span class="pill bad">network address</span> not usable for a host']);
+  if (p < 31 && a === bc) rows.push(["note", '<span class="pill bad">broadcast address</span> not usable for a host']);
+  const b = parseIp($("ip2In").value);
+  if (b !== null) {
+    const same = ((b & m) >>> 0) === net;
+    rows.push(["second address", `${ipStr(b)} & ${ipStr(m)} = ${ipStr((b & m) >>> 0)} ` +
+      (same ? '<span class="pill ok">same subnet: deliver directly, ARP for it</span>' : '<span class="pill">other subnet: send to the gateway</span>')]);
+  }
+  facts.innerHTML = rows.map(([k2, v]) => `<dt>${k2}</dt><dd>${v}</dd>`).join("");
+}
+
+// ------------------------------------------------------------ Routing
+const DEFAULT_ROUTES = [
+  { dst: "0.0.0.0", p: 0, via: "192.168.1.1", dev: "wlan0" },
+  { dst: "192.168.1.0", p: 24, via: "", dev: "wlan0" },
+  { dst: "10.8.0.0", p: 16, via: "10.8.0.1", dev: "vpn0" },
+  { dst: "10.8.4.0", p: 24, via: "192.168.1.254", dev: "wlan0" },
+  { dst: "172.17.0.0", p: 16, via: "", dev: "docker0" },
+];
+let routes = DEFAULT_ROUTES.map((r) => ({ ...r }));
+
+function lpm() {
+  const d = parseIp($("dstIn").value);
+  const tb = $("rtTable").querySelector("tbody");
+  let best = -1;
+  routes.forEach((r, i) => {
+    const m = maskOf(r.p);
+    r.match = d !== null && ((d & m) >>> 0) === ((parseIp(r.dst) & m) >>> 0);
+    if (r.match && (best < 0 || r.p > routes[best].p)) best = i;
+  });
+  tb.innerHTML = routes.map((r, i) => `<tr class="${i === best ? "win" : r.match ? "match" : ""}">
+      <td class="mono">${r.dst}</td><td class="mono">/${r.p}</td><td class="mono">${r.via || "on-link"}</td>
+      <td class="mono">${esc(r.dev)}</td><td>${r.match ? (i === best ? "yes, longest" : "yes") : "no"}</td>
+      <td><button class="x" data-del="${i}" aria-label="Delete route ${r.dst}/${r.p}">×</button></td></tr>`).join("");
+  const v = $("rtVerdict");
+  if (d === null) { v.innerHTML = "<b>Enter a destination address.</b>"; return; }
+  if (best < 0) { v.innerHTML = `${ipStr(d)}: <b>no route</b> → the packet is dropped, the sender gets ICMP "network unreachable".`; return; }
+  const r = routes[best];
+  const hop = r.via || ipStr(d);
+  v.innerHTML = `${ipStr(d)} matches ${routes.filter((x) => x.match).length} route(s); the longest is <b>${r.dst}/${r.p}</b>.<br>` +
+    `Next hop <b>${hop}</b> (${r.via ? "router" : "on-link: the destination itself"}) on ${esc(r.dev)}: ARP "who has ${hop}?", then the frame goes to that MAC.`;
+}
+
+function addRoute(ev) {
+  ev.preventDefault();
+  const [ip, pp] = $("rtDst").value.trim().split("/");
+  const a = parseIp(ip), p = Number(pp);
+  const via = $("rtVia").value.trim();
+  if (a === null || !(p >= 0 && p <= 32) || pp === undefined || (via && parseIp(via) === null)) {
+    $("rtVerdict").innerHTML = "<b>Write the new route as address/prefix, e.g. 10.8.200.0/24, and the router as an IPv4 address or leave it empty.</b>";
+    return;
+  }
+  routes.push({ dst: ipStr((a & maskOf(p)) >>> 0), p, via, dev: $("rtIf").value.trim() || "eth0" });
+  $("rtDst").value = ""; $("rtVia").value = "";
+  lpm();
+}
+
+// ------------------------------------------------------------ NAT
+const PUBLIC = "203.0.113.7";
+let nat = [], nextPort = 61001;
+function natLog(msg, cls) {
+  const el = $("natLog");
+  const d = document.createElement("div");
+  if (cls) d.className = cls;
+  d.textContent = msg;
+  el.prepend(d);
+}
+function natRender() {
+  const fwd = $("natFwd").checked;
+  const rows = nat.map((e) => `<tr><td class="mono">${e.in}</td><td class="mono">${PUBLIC}:${e.out}</td><td class="mono">${e.remote}</td><td>${e.proto}</td><td>${e.idle} s</td></tr>`);
+  if (fwd) rows.push(`<tr><td class="mono">192.168.1.20:7</td><td class="mono">${PUBLIC}:8180</td><td>any</td><td>TCP</td><td>static</td></tr>`);
+  $("natTable").querySelector("tbody").innerHTML = rows.join("") || '<tr><td colspan="5">empty: no translation yet</td></tr>';
+}
+function natOut() {
+  const host = $("natHost").value;
+  const [srv, proto] = $("natSrv").value.split("/");
+  let e = nat.find((x) => x.in.startsWith(host + ":") && x.remote === srv);
+  if (!e) {
+    const sport = 49152 + Math.floor((nextPort * 7919) % 16000);
+    e = { in: `${host}:${sport}`, out: nextPort++, remote: srv, proto, idle: 0 };
+    nat.push(e);
+    natLog(`OUT  ${e.in} → ${srv} ${proto}: new entry, source rewritten to ${PUBLIC}:${e.out}`, "ok");
+  } else {
+    e.idle = 0;
+    natLog(`OUT  ${e.in} → ${srv}: existing entry ${PUBLIC}:${e.out}, idle timer reset`, "ok");
+  }
+  natLog(`IN   ${srv} → ${PUBLIC}:${e.out}: answer translated back to ${e.in}`, "ok");
+  natRender();
+}
+function natIn() {
+  const port = Number($("natInPort").value);
+  const e = nat.find((x) => x.out === port);
+  if (e) natLog(`IN   from outside to ${PUBLIC}:${port}: matches ${e.in} (only accepted from ${e.remote} by most routers)`, "ok");
+  else if (port === 8180 && $("natFwd").checked) natLog(`IN   from outside to ${PUBLIC}:8180: port forwarding → 192.168.1.20:7`, "ok");
+  else natLog(`IN   from outside to ${PUBLIC}:${port}: no entry, no forwarding rule → dropped silently`, "bad");
+}
+function natAge() {
+  nat.forEach((e) => (e.idle += 300));
+  const before = nat.length;
+  nat = nat.filter((e) => !(e.proto === "UDP" && e.idle >= 120) && e.idle < 7200);
+  natLog(`5 minutes without traffic: ${before - nat.length} entr${before - nat.length === 1 ? "y" : "ies"} expired (UDP after 120 s here, TCP after 2 h)`, before > nat.length ? "bad" : "");
+  natRender();
+}
+
+// ------------------------------------------------------------ wiring
+$("macIn").addEventListener("input", decodeMac);
+$("mcIn").addEventListener("input", mcastMac);
+document.querySelectorAll("[data-mac]").forEach((b) => b.addEventListener("click", () => { $("macIn").value = b.dataset.mac; decodeMac(); }));
+["ipIn", "ip2In", "pfx"].forEach((id) => $(id).addEventListener("input", calcSubnet));
+document.querySelectorAll("[data-ip]").forEach((b) => b.addEventListener("click", () => {
+  const [ip, p] = b.dataset.ip.split("/");
+  $("ipIn").value = ip; $("pfx").value = p; calcSubnet();
+}));
+$("dstIn").addEventListener("input", lpm);
+document.querySelectorAll("[data-dst]").forEach((b) => b.addEventListener("click", () => { $("dstIn").value = b.dataset.dst; lpm(); }));
+$("rtTable").addEventListener("click", (e) => {
+  const i = e.target.dataset.del;
+  if (i !== undefined) { routes.splice(+i, 1); lpm(); }
+});
+$("rtAdd").addEventListener("submit", addRoute);
+$("rtReset").addEventListener("click", () => { routes = DEFAULT_ROUTES.map((r) => ({ ...r })); lpm(); });
+$("natOut").addEventListener("click", natOut);
+$("natIn").addEventListener("click", natIn);
+$("natAge").addEventListener("click", natAge);
+$("natFwd").addEventListener("change", natRender);
+
+decodeMac(); mcastMac(); calcSubnet(); lpm();
+natOut();
+$("natSrv").value = "104.20.23.154:80/TCP"; $("natHost").value = "192.168.1.20"; natOut();
+$("natHost").value = "192.168.1.50"; $("natSrv").value = "93.184.216.34:123/UDP";
+natIn();
+</script>

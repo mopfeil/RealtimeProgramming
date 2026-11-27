@@ -1,0 +1,15 @@
+# Wokwi for VS Code. Build first (PlatformIO: Build, or "pio run"),
+# then F1 -> "Wokwi: Start Simulator". See ../README.md.
+[wokwi]
+version = 1
+firmware = '.pio/build/esp32/firmware.factory.bin'
+elf = '.pio/build/esp32/firmware.elf'
+# Logic analyzer capture, written when the simulation stops
+vcdFile = 'wokwi.vcd'
+
+# Port forwarding: TCP connections to localhost:8180 on the PC go to port 7
+# of the simulated ESP32 (echo server), e.g. ../../examples/ex26_host_ipc:
+#   ./rtt_client tcp localhost 8180
+[[net.forward]]
+from = "localhost:8180"
+to = "target:7"

@@ -1,0 +1,792 @@
+\section{Networks: TCP/IP and UDP in Realtime Systems}
+\label{sec:network}
+% long \texttt{} names: allow wider spaces instead of lines in the margin
+\scriptonly{\sloppy}
+% interactive page for MAC and IPv4 addressing (examples/net_addressing.html)
+% one header field in the encapsulation figure: x0, x1, row, colour, text
+\providecommand{\seg}[5]{\draw[fill=#4] (#1,#3) rectangle (#2,#3+0.6); \node at ({(#1+#2)/2},#3+0.3) {#5};}
+\providecommand{\netpage}{\url{https://claude.ai/artifact/VqT8USR6z6M9vvYcV8eqF1}}
+
+% ---------------------------------------------------------------------------
+\subsection{Why networks in a realtime lecture}
+\begin{frame}{Communication is part of the timing}
+  \begin{itemize}
+    \item A distributed control loop: sensor node $\rightarrow$ network $\rightarrow$ controller $\rightarrow$ network $\rightarrow$ actuator. The network delay is part of the response time and its \emph{jitter} acts like jitter of the period.
+    \item Interprocess communication on \emph{one} host: a Python user interface, a C control process, a Rust logger. Sockets on \texttt{127.0.0.1} are the common interface of all languages.
+    \item The same questions as for tasks (Chapter~\ref{sec:schedulability}): what is the worst case, what happens under load, what is lost and when do we find out?
+  \end{itemize}
+  \begin{center}\small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Path & typical round trip & worst case dominated by \\
+    \midrule
+    Unix socket / loopback, one PC & 20--150\,\textmu s & scheduling of the receiving process \\
+    Switched Ethernet, one LAN & 0.1--1\,ms & queues in switches and host \\
+    Wi-Fi & 1--10\,ms & retransmissions, contention (tails $>$100\,ms) \\
+    Internet & 10--200\,ms & routing, queues, loss + retransmission \\
+    \bottomrule
+  \end{tabular}
+  \end{center}
+\end{frame}
+
+\scriptonly{%
+This chapter follows the packet from the cable to the application: physical layer and Ethernet, addressing and routing with IP, the transport protocols UDP and TCP, and finally what happens to latency when buffers fill up. The examples run on the ESP32 in Wokwi: \texttt{ex23} (MAC and IP addressing, ARP, routing decision), \texttt{ex24} (two tasks that talk over sockets on the ESP32 itself), \texttt{ex25} (DNS, NTP and TCP to hosts in the Internet, echo to the PC, port forwarding) and on the PC: \texttt{ex26} (a C client and a Python server on one host). The page \netpage{} (source: \texttt{examples/net\_addressing.html}, opens in any browser) lets you try the addressing rules interactively (MAC decoder, subnet calculator, longest-prefix-match routing, NAT table).
+
+The numbers in the table above are orders of magnitude; the measurements later in this chapter fill them in. Two observations matter for everything that follows. First, the average is rarely the problem; the tail is. A Wi-Fi link with a median of 3\,ms may show 100\,ms several times a minute. Second, most of the delay is not on the wire but in queues: in the sender's socket buffer, in the network interface, in every switch and router, and in the receiver until its process is scheduled.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Layer models}
+\begin{frame}{OSI reference model and TCP/IP model}
+  \begin{center}\small
+  \begin{tabular}{@{}clll@{}}
+    \toprule
+    & OSI layer & TCP/IP & Examples, unit (PDU) \\
+    \midrule
+    7 & Application & \multirow{3}{*}{Application} & HTTP, MQTT, OPC UA, DNS, NTP; message \\
+    6 & Presentation & & encoding: JSON, CBOR, protobuf, TLS \\
+    5 & Session & & connection management, TLS sessions \\
+    4 & Transport & Transport & TCP (segment), UDP (datagram); ports \\
+    3 & Network & Internet & IPv4, IPv6, ICMP; packet; IP addresses, routing \\
+    2 & Data link & \multirow{2}{*}{Link} & Ethernet, Wi-Fi MAC, ARP; frame; MAC addresses \\
+    1 & Physical & & cable, radio, line code; bits/symbols \\
+    \bottomrule
+  \end{tabular}
+  \end{center}
+  \begin{itemize}
+    \item Each layer talks to its peer layer through a \emph{header}; the layer below carries it as payload (encapsulation).
+    \item Switches work on layer~2, routers on layer~3, NAT routers and firewalls also look at layer~4.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Encapsulation and overhead}
+  \begin{center}
+  \begin{tikzpicture}[font=\scriptsize, x=1cm, y=0.8cm]
+    \seg{4.1}{5.0}{2}{orange!30}{UDP 8}\seg{5.0}{7.4}{2}{green!20}{data}
+    \seg{2.9}{4.1}{1}{blue!20}{IPv4 20}\seg{4.1}{5.0}{1}{orange!30}{UDP}\seg{5.0}{7.4}{1}{green!20}{data}
+    \seg{0}{1.4}{0}{gray!20}{preamble 8}\seg{1.4}{2.9}{0}{red!20}{Ethernet 14}\seg{2.9}{4.1}{0}{blue!20}{IP}
+    \seg{4.1}{5.0}{0}{orange!30}{UDP}\seg{5.0}{7.4}{0}{green!20}{data}\seg{7.4}{8.2}{0}{red!20}{FCS 4}
+    \seg{8.2}{9.2}{0}{gray!20}{gap 12}
+    \node[anchor=west] at (9.4,2.3) {transport: datagram};
+    \node[anchor=west] at (9.4,1.3) {network: packet};
+    \node[anchor=west] at (9.4,0.3) {link: frame on the wire};
+  \end{tikzpicture}
+  \end{center}
+  \begin{itemize}
+    \item Ethernet payload 46--1500 bytes (MTU 1500). Short payloads are padded: the minimum frame is 64 bytes.
+    \item A 16-byte message over UDP/IPv4/Ethernet: $16 + 8 + 20 = 44 \rightarrow$ padded to 46, frame 64 bytes, \emph{84 bytes on the wire} (19\,\% useful). With TCP: 20-byte header, 98 bytes.
+    \item Maximum frame 1518 bytes (1522 with VLAN tag) + 20 = 1538 bytes on the wire.
+  \end{itemize}
+\end{frame}
+
+\scriptonly{%
+The OSI model (ISO/IEC 7498) has seven layers; the Internet uses the simpler TCP/IP model with four, in which layers~5 to~7 are left to the application. The model is useful because it tells you which device or which piece of software looks at which part of a packet. An Ethernet switch only reads the MAC addresses of the frame, an IP router reads the IP header and replaces the Ethernet header at every hop, and a NAT router or firewall also reads and rewrites the port numbers of the transport header. In the program, layers~1 to~4 are inside the operating system (or lwIP on the ESP32); the application sees only the socket interface of layer~4.
+
+The overhead table shows why small messages are expensive. A control loop that sends a 16-byte setpoint every millisecond uses 84 bytes $\times$ 8 $\times$ 1000/s = 672\,kbit/s on the wire, more than five times the payload. For a single link this is irrelevant, for a bus with many nodes or a radio link it is not. Industrial Ethernet protocols such as EtherCAT therefore put the data of many devices into one frame.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Physical layer: Ethernet}
+\begin{frame}{Ethernet physical layers (IEEE 802.3)}
+  \begin{center}\footnotesize
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    Standard & Rate & Medium, reach & Use \\
+    \midrule
+    100BASE-TX & 100\,Mbit/s & 2 pairs Cat\,5, 100\,m & office, industrial (PROFINET) \\
+    1000BASE-T & 1\,Gbit/s & 4 pairs Cat\,5e, 100\,m & standard LAN \\
+    2.5/5GBASE-T & 2.5/5\,Gbit/s & Cat\,5e/6, 100\,m & Wi-Fi access points \\
+    10GBASE-T & 10\,Gbit/s & Cat\,6A, 100\,m & servers \\
+    1000BASE-SX/LX & 1\,Gbit/s & fibre, 550\,m / 5\,km & backbone, EMC-critical \\
+    100BASE-T1 & 100\,Mbit/s & 1 pair, 15\,m & automotive \\
+    1000BASE-T1 & 1\,Gbit/s & 1 pair, 15--40\,m & automotive, cameras \\
+    10BASE-T1S & 10\,Mbit/s & 1 pair, \emph{multidrop} 25\,m, $\ge 8$ nodes & sensors, replaces CAN \\
+    10BASE-T1L & 10\,Mbit/s & 1 pair, 1000\,m & process plants (Ethernet-APL) \\
+    \bottomrule
+  \end{tabular}
+  \end{center}
+  \begin{itemize}
+    \item Power over Ethernet: 802.3af 15.4\,W, 802.3at 30\,W, 802.3bt up to 90\,W at the source.
+    \item Modern Ethernet is \emph{full duplex and switched}: no collisions, CSMA/CD only in history (hubs, coax).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Delay on one link}
+  \[ d = \underbrace{\frac{8 \cdot L}{R}}_{\text{serialization}} + \underbrace{\frac{\ell}{v}}_{\text{propagation}} + d_{\text{queue}} + d_{\text{proc}} \]
+  \begin{center}\small
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    Frame on the wire & 10\,Mbit/s & 100\,Mbit/s & 1\,Gbit/s \\
+    \midrule
+    minimum, 84 bytes & 67\,\textmu s & 6.7\,\textmu s & 0.67\,\textmu s \\
+    maximum, 1538 bytes & 1230\,\textmu s & 123\,\textmu s & 12.3\,\textmu s \\
+    \bottomrule
+  \end{tabular}
+  \end{center}
+  \begin{itemize}
+    \item Propagation in copper or fibre $v \approx \frac{2}{3}c$: 5\,ns/m, 100\,m = 0.5\,\textmu s.
+    \item A store-and-forward switch receives the whole frame before it sends it: + one serialization time per hop. Cut-through switches start after the header (a few \textmu s).
+    \item \textbf{Blocking}: a short urgent frame that arrives just after a 1500-byte frame started waits up to 123\,\textmu s at 100\,Mbit/s -- per hop. Frame preemption (802.1Qbu/802.3br) cuts this.
+  \end{itemize}
+\end{frame}
+
+\scriptonly{%
+The physical layer defines how bits become signals: line code, voltage levels, connector, cable. For the realtime behaviour three properties matter: the bit rate $R$ (serialization delay), the medium access (shared or point-to-point) and the error rate. Twisted-pair Ethernet since 100BASE-TX is point-to-point between a device and a switch port, in both directions at the same time; the collision detection of the original 10\,Mbit/s coax Ethernet (CSMA/CD) and its random back-off, which made old Ethernet non-deterministic, is no longer used. What remains non-deterministic in switched Ethernet is the queueing in the switches when several ports send to the same output port.
+
+The single-pair variants are relevant for embedded systems. 100BASE-T1 and 1000BASE-T1 connect electronic control units and cameras in cars over one twisted pair. 10BASE-T1S is a bus: up to eight or more nodes on one pair, and the medium access is the deterministic PLCA (physical layer collision avoidance), a round-robin of transmit opportunities, so it can replace CAN with an Ethernet that needs no switch. 10BASE-T1L carries 10\,Mbit/s and power over one kilometre and is the base of Ethernet-APL in process plants, where field devices have so far used 4--20\,mA loops or fieldbuses.
+
+The serialization time is the time the sender needs to put the bits onto the wire: a 1538-byte frame at 100\,Mbit/s takes 123\,\textmu s. This is the smallest unit of non-preemption on the network, comparable to a non-preemptible critical section in a task set: an urgent frame cannot interrupt a frame that is already being sent. With several hops the blocking adds up. Frame preemption (IEEE 802.1Qbu and 802.3br) splits a large frame so that an express frame can be inserted; it is part of the TSN standards discussed below.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Physical layer: wireless LAN}
+\begin{frame}{Wireless LAN (IEEE 802.11)}
+  \begin{center}\footnotesize
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    Standard & Name & Bands & max.\ PHY rate \\
+    \midrule
+    802.11b / a / g & -- & 2.4 / 5 / 2.4\,GHz & 11 / 54 / 54\,Mbit/s \\
+    802.11n & Wi-Fi 4 & 2.4, 5\,GHz & 600\,Mbit/s \\
+    802.11ac & Wi-Fi 5 & 5\,GHz & 6.9\,Gbit/s \\
+    802.11ax & Wi-Fi 6 / 6E & 2.4, 5 (6E: 6)\,GHz & 9.6\,Gbit/s \\
+    802.11be & Wi-Fi 7 & 2.4, 5, 6\,GHz & 46\,Gbit/s \\
+    \bottomrule
+  \end{tabular}
+  \end{center}
+  \begin{itemize}\small
+    \item ESP32: 802.11\,b/g/n, 2.4\,GHz only, one spatial stream (up to 150\,Mbit/s PHY, a few Mbit/s to 20\,Mbit/s in practice).
+    \item Shared medium, half duplex: \textbf{CSMA/CA}. Listen, wait a random back-off (slots of 9\,\textmu s), send, wait for the ACK frame; no ACK $\Rightarrow$ double the contention window, retry (up to about 7 times).
+    \item Every frame is acknowledged on layer~2. Retries hide losses from IP, but turn them into \emph{delay}: several ms, with interference much more.
+    \item Power saving: a sleeping station receives buffered frames only after the next beacon (typically 102.4\,ms). For low latency: \texttt{WiFi.setSleep(false)}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Wi-Fi and realtime}
+  \begin{itemize}
+    \item \textbf{Contention}: all stations and the access point share one channel. A neighbouring network on the same channel is a competitor, too.
+    \item \textbf{Rate adaptation}: with a weak signal the sender drops to lower rates: longer airtime for everyone.
+    \item \textbf{Roaming}: changing the access point interrupts the connection for 10\,ms to several seconds (802.11r: fast roaming).
+    \item \textbf{Improvements}: Wi-Fi 6 OFDMA (the access point schedules several stations in one transmission), target wake time (planned wake-up), Wi-Fi 7 multi-link operation (MLO: one connection over two bands); 802.11bn (Wi-Fi 8, under development) aims at reliability and latency rather than rate.
+    \item Rule: Wi-Fi for monitoring, configuration and soft realtime; hard realtime loops over cable, or over radio systems with scheduled access (5G URLLC, WirelessHART, ISA100, Bluetooth isochronous channels).
+  \end{itemize}
+\end{frame}
+
+\scriptonly{%
+In a wireless network all stations of a channel share one medium, and a station cannot detect a collision while it sends. 802.11 therefore uses collision \emph{avoidance} (distributed coordination function): a station that wants to send waits until the medium has been free for a fixed time (DIFS), then for a random number of slots drawn from its contention window (initially 0--15 slots of 9\,\textmu s), sends, and expects an ACK frame from the receiver after a short gap (SIFS, 10--16\,\textmu s). If the ACK does not come, the contention window is doubled (31, 63, \ldots, 1023) and the frame is sent again. With quality of service (802.11e/WMM) there are four access categories with shorter waiting times for voice and video, but they are still statistical priorities, not guarantees.
+
+The acknowledgment on layer~2 is the most important difference to Ethernet for the realtime behaviour: a frame lost on the radio is usually repeated within a few milliseconds, the layers above do not notice anything but a longer delay. Only after the retry limit is the frame dropped; then TCP's own retransmission begins, with timeouts of 200\,ms and more. The ESP32 as a station also saves power by default (modem sleep): it wakes up for the beacons of the access point, and frames for it wait in the access point until then. A request--response over Wi-Fi then takes up to one beacon interval; \texttt{WiFi.setSleep(false)} switches this off at the price of higher current.
+
+In Wokwi the radio is simulated without these effects: the simulated access point \emph{Wokwi-GUEST} on channel~6 forwards the frames to a gateway, which forwards them into the Internet (or to the PC, see below). Delays measured in the simulator are therefore those of the gateway and the Internet path, not of a radio link.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Data link layer: Ethernet frames and MAC addresses}
+\begin{frame}{The Ethernet frame}
+  \begin{center}
+  \begin{tikzpicture}[font=\scriptsize, f/.style={draw, minimum height=0.7cm, inner sep=1pt, align=center}]
+    \node[f, fill=gray!20, minimum width=1.6cm] (p) at (0,0) {preamble 7\\SFD 1};
+    \node[f, fill=red!20, minimum width=1.7cm, anchor=west] (d) at (p.east) {destination\\MAC 6};
+    \node[f, fill=red!20, minimum width=1.7cm, anchor=west] (s) at (d.east) {source\\MAC 6};
+    \node[f, fill=yellow!30, minimum width=1.9cm, anchor=west] (v) at (s.east) {802.1Q tag 4\\(optional)};
+    \node[f, fill=red!20, minimum width=1.6cm, anchor=west] (t) at (v.east) {EtherType\\2};
+    \node[f, fill=green!20, minimum width=2.4cm, anchor=west] (pl) at (t.east) {payload 46--1500\\(IP packet)};
+    \node[f, fill=red!20, minimum width=1.2cm, anchor=west] (c) at (pl.east) {FCS 4\\CRC-32};
+  \end{tikzpicture}
+  \end{center}
+  \vspace{2mm}
+  \begin{itemize}
+    \item 802.1Q tag: TPID 0x8100, priority PCP (3 bits, 0--7), DEI (1 bit), VLAN ID (12 bits). EtherType: 0x0800 IPv4, 0x86DD IPv6, 0x0806 ARP, 0x88F7 PTP.
+    \item The receiver checks the CRC and silently drops a damaged frame. Ethernet has \emph{no} acknowledgment and no retransmission.
+    \item The VLAN tag separates logical networks on one cable and carries the priority (PCP) that switches use to select an output queue.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{MAC addresses}
+  48 bits, written as 6 bytes: \texttt{24:0a:c4:00:01:10} (the simulated ESP32 in Wokwi).
+  \begin{center}
+  \begin{tikzpicture}[font=\scriptsize]
+    \foreach \i/\b in {0/0,1/0,2/1,3/0,4/0,5/1,6/0,7/0} \node[draw, minimum size=0.45cm] at (\i*0.45,0) {\b};
+    \foreach \i/\n in {0/7,7/0} \node[font=\tiny] at (\i*0.45,0.4) {bit \n};
+    \node[anchor=east] at (-0.4,0) {0x24 =};
+    \draw[-{Stealth}] (3.15,-0.25) -- (4.2,-0.75) node[right, align=left] {bit 0: I/G (0 unicast, 1 group)};
+    \draw[-{Stealth}] (2.70,-0.25) -- (2.70,-1.25) node[right, align=left] {bit 1: U/L (0 global, 1 local)};
+    \node[draw, fill=red!15, minimum width=3.2cm, minimum height=0.5cm, align=center] at (6.6,0) {OUI \texttt{24:0a:c4}: Espressif};
+    \node[draw, fill=red!5, minimum width=2.6cm, minimum height=0.5cm] at (9.6,0) {device \texttt{00:01:10}};
+  \end{tikzpicture}
+  \end{center}
+  \begin{itemize}\small
+    \item OUI: assigned to the manufacturer by the IEEE, the rest by the manufacturer: unique worldwide (if U/L = 0).
+    \item Broadcast \texttt{ff:ff:ff:ff:ff:ff}: every station. IPv4 multicast \texttt{01:00:5e} + low 23 bits of the group address, IPv6 multicast \texttt{33:33:\ldots}
+    \item Locally administered (U/L = 1): virtual machines, containers, random MACs of phones (privacy). Wokwi's access point has BSSID \texttt{42:13:37:55:aa:01}: 0x42 has bit~1 set.
+    \item Interactive: \netpage{}, and command \texttt{mac} in \texttt{ex23}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Switches: learning and forwarding}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{tikzpicture}[font=\scriptsize, node distance=1.0cm]
+        \node[draw, fill=blue!10, minimum width=2.8cm, minimum height=0.7cm] (sw) {switch};
+        \foreach \p/\x/\n/\m in {1/-1.8/A/aa:01, 2/-0.6/B/bb:02, 3/0.6/C/cc:03, 4/1.8/R/router} {
+          \node[draw, minimum width=0.9cm, align=center] (h\p) at (\x,-1.7) {\n\\\tiny\m};
+          \draw (h\p.north) -- (\x,-0.35) node[midway, right, font=\tiny] {\p};
+        }
+      \end{tikzpicture}
+      \vspace{2mm}
+
+      \footnotesize
+      \begin{tabular}{@{}ll@{}}
+        \toprule MAC & port \\ \midrule
+        \texttt{aa:01} & 1 \\ \texttt{bb:02} & 2 \\ \texttt{router} & 4 \\ \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}\small
+        \item The switch \emph{learns}: source MAC of every frame $\rightarrow$ port (entries age out after about 300\,s).
+        \item Known destination: only to that port. Unknown destination, broadcast, multicast: to all ports (\emph{flooding}).
+        \item One output port, several inputs: frames wait in the output queue (8 queues per port with 802.1p priorities).
+        \item A loop in the cabling multiplies broadcasts without end: the spanning tree protocol switches redundant links off (reconfiguration takes seconds; for realtime: MRP, PRP, HSR, 802.1CB).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\scriptonly{%
+An Ethernet frame starts with a preamble of alternating bits for the clock recovery of the receiver and a start frame delimiter, followed by destination and source address, an optional VLAN tag, the EtherType, which tells the receiver which protocol the payload contains, the payload and a 32-bit CRC. The order of the addresses, destination first, allows a cut-through switch to choose the output port after only six bytes. A damaged frame is dropped without notice: on Ethernet there is no acknowledgment, so a lost frame must be detected by a higher layer, by TCP or by the application. In practice the bit error rate of a cable is so low ($< 10^{-12}$) that losses on Ethernet are almost always caused by full queues, not by the cable.
+
+The MAC address identifies the network interface, not the device: a PC with Ethernet and Wi-Fi has two. The two lowest bits of the first byte have a special meaning. The I/G bit marks group addresses (multicast and broadcast); it is the first bit on the wire, because Ethernet sends each byte least significant bit first, so a switch knows immediately whether to flood. The U/L bit distinguishes the addresses assigned by the manufacturer from those set by software. The OUI (organizationally unique identifier, 24 bits) is registered with the IEEE; the public list maps \texttt{24:0a:c4} to Espressif, which is why the simulated ESP32 looks like a real one. In Wokwi the MAC can be changed with the attribute \texttt{macAddress} of the board in \texttt{diagram.json}. Phones and laptops today use random, locally administered addresses per network, so that they cannot be tracked by their MAC.
+
+A switch builds its address table from the source addresses of the frames it receives. As long as a destination is unknown, the frame goes to all ports; after the first answer only to the right one. For realtime traffic the important part is the output queue: if two devices send to the same third device at the same time, the second frame has to wait until the first has been sent, and when the queue is full the switch drops frames. Managed switches have up to eight queues per port, selected by the PCP field of the VLAN tag (802.1p), and serve them by strict priority or weighted. Redundant paths are a problem for Ethernet: a loop lets broadcast frames circulate forever. The spanning tree protocol disables links until a tree remains; after a failure it needs one to several seconds to reconfigure, too long for a control loop. Industrial networks use rings with fast recovery (MRP, 10--200\,ms) or send every frame twice over disjoint paths and drop the duplicate at the receiver (PRP, HSR, 802.1CB FRER), which gives zero recovery time.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Network layer: IP addresses, subnets, routing}
+\begin{frame}{IPv4 addresses and subnets}
+  \begin{itemize}
+    \item 32 bits, dotted decimal: \texttt{10.13.37.2}. Prefix length (CIDR) $/n$: the first $n$ bits are the \emph{network}, the rest the \emph{host}.
+    \item Netmask = $n$ ones: $/24 = 255.255.255.0$, $/20 = 255.255.240.0$.
+  \end{itemize}
+  \begin{center}\small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    & binary & \\
+    \midrule
+    address & \texttt{11000000.10101000.0001|0001.01001101} & 192.168.17.77/20 \\
+    netmask & \texttt{11111111.11111111.1111|0000.00000000} & 255.255.240.0 \\
+    network = address \& mask & \texttt{11000000.10101000.0001|0000.00000000} & 192.168.16.0 \\
+    broadcast = network | \textasciitilde mask & \texttt{11000000.10101000.0001|1111.11111111} & 192.168.31.255 \\
+    \bottomrule
+  \end{tabular}
+  \end{center}
+  \begin{itemize}
+    \item Hosts: $2^{32-n} - 2$ (network and broadcast address are reserved): /20 $\rightarrow$ 4094, /24 $\rightarrow$ 254.
+    \item Private ranges (RFC~1918, not routed in the Internet): 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16. Also: 127.0.0.0/8 loopback, 169.254.0.0/16 link-local (no DHCP server), 100.64.0.0/10 carrier-grade NAT, 224.0.0.0/4 multicast.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The IPv4 header}
+  \begin{center}
+  \begin{tikzpicture}[x=0.36cm, y=0.5cm, font=\scriptsize]
+    \foreach \y/\cells in {0/{0/4/Ver,4/8/IHL,8/16/DSCP | ECN,16/32/total length},
+                           1/{0/16/identification,16/19/flags,19/32/fragment offset},
+                           2/{0/8/TTL,8/16/protocol,16/32/header checksum},
+                           3/{0/32/source address},
+                           4/{0/32/destination address}} {
+      \foreach \a/\b/\t in \cells {
+        \draw (\a,-\y) rectangle (\b,-\y-1);
+        \node at ({(\a+\b)/2},-\y-0.5) {\t};
+      }
+    }
+    \foreach \x in {0,8,16,24,32} \node[above] at (\x,0) {\x};
+  \end{tikzpicture}
+  \end{center}
+  \begin{itemize}\small
+    \item \textbf{TTL}: decremented by every router; at 0 the packet is dropped (ICMP \emph{time exceeded}, used by \texttt{traceroute}).
+    \item \textbf{protocol}: 1 ICMP, 6 TCP, 17 UDP. \textbf{DSCP}: priority class, e.g.\ 46 = expedited forwarding.
+    \item \textbf{Fragmentation}: a packet larger than the MTU of the next link is split (or dropped if DF is set). One lost fragment loses the whole packet. Realtime rule: messages $\le$ 1472 bytes of UDP payload (1500 $-$ 20 $-$ 8), no fragments.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Routing: direct or via the gateway?}
+  For every packet the sender decides:
+  \[ (\text{dst} \mathbin{\&} \text{mask}) = (\text{own address} \mathbin{\&} \text{mask}) \;?\; \text{on-link: ARP for dst} \;:\; \text{ARP for the router} \]
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      Routing table of a PC (\texttt{ip route}):
+
+      \footnotesize
+      \begin{tabular}{@{}lll@{}}
+        \toprule destination & via & interface \\ \midrule
+        0.0.0.0/0 & 192.168.1.1 & wlan0 \\
+        192.168.1.0/24 & on-link & wlan0 \\
+        10.8.0.0/16 & 10.8.0.1 & vpn0 \\
+        172.17.0.0/16 & on-link & docker0 \\ \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \item \textbf{Longest prefix match}: of all matching entries the one with the longest prefix wins; /0 is the default route.
+        \item The IP addresses stay end-to-end, the MAC addresses change at every router.
+        \item ARP: ``who has 10.13.37.1?'' as broadcast, the owner answers with its MAC; the result is cached (seconds to minutes).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Example \texttt{ex23}: addressing in Wokwi (ESP32)}
+\begin{lstlisting}[numbers=none,basicstyle=\ttfamily\scriptsize,frame=none]
+connected after 1376 ms (association + DHCP)
+MAC address   24:0a:c4:00:01:10      OUI 24:0a:c4 -> Espressif
+IP address    10.13.37.2 (from DHCP), netmask 255.255.255.0 (/24)
+gateway       10.13.37.1, DNS server 10.13.37.1
+> route 8.8.8.8
+  destination  8.8.8.8 & 255.255.255.0 = 8.8.8.0 -> other network
+  next hop     10.13.37.1 (default gateway, ARP for the router)
+> dns wokwi.com
+  wokwi.com -> 172.67.75.230 in 31 ms (UDP to 10.13.37.1:53)
+> arp
+  ARP cache    10.13.37.1        42:13:37:55:aa:01
+\end{lstlisting}
+  \begin{itemize}
+    \item Commands on the serial monitor: \texttt{mac}, \texttt{ip}, \texttt{route}, \texttt{send}, \texttt{arp}, \texttt{dns}, \texttt{show}.
+    \item The gateway has the MAC of the access point: a locally administered address.
+  \end{itemize}
+\end{frame}
+
+\scriptonly{%
+\wokwiexample{ex23_net_addressing}{MAC and IPv4 addressing, routing decision and ARP on the ESP32}{lst:ex23}
+
+Example \texttt{ex23} (Listing~\ref{lst:ex23}) connects the ESP32 to the simulated access point, gets its address by DHCP and prints the interface configuration. The output above is from a run with \texttt{wokwi-cli}; on wokwi.com (public gateway) the address is 10.10.0.2 instead of 10.13.37.2. Afterwards the sketch waits for commands on the serial monitor. \texttt{ip 192.168.17.77/20} shows network, broadcast and host range of any address; \texttt{route} shows the decision every IP stack makes before it sends a packet: is the destination in my own network (then the frame goes directly to the destination) or not (then it goes to the default gateway)? \texttt{send} makes the decision real: it sends a UDP datagram and shows the ARP table afterwards. To an address outside the subnet (\texttt{send 8.8.8.8}) the frame is addressed to the MAC of the gateway, and the gateway's entry \texttt{10.13.37.1 = 42:13:37:55:aa:01} appears in the table. To an unused address inside the subnet (\texttt{send 10.13.37.99}) the stack sends an ARP request, nobody answers, the table stays without an entry for it, and the datagram is dropped without any error, although \texttt{endPacket()} reported success: UDP has no feedback, and the program only learns about the loss if it waits for an answer. The ARP table belongs to the lwIP thread; the sketch reads it with \texttt{LOCK\_TCPIP\_CORE()}, the same rule as for any shared data (Chapter~\ref{sec:sync}).
+
+DHCP itself is a small protocol over UDP (ports 67 and 68): the client broadcasts \emph{discover}, the server offers an address (\emph{offer}), the client requests it (\emph{request}), the server confirms (\emph{ack}) and grants a lease time. The 1.4\,s connection time includes the association with the access point. For devices that must be ready quickly after power-on, a static address saves the DHCP exchange; for devices that must be found, a DHCP reservation (fixed address for a MAC) is the usual compromise.
+
+\textbf{IPv6} replaces the 32-bit address by 128 bits (\texttt{2001:db8::1}). Every interface has a link-local address \texttt{fe80::/64} without any server, global addresses come from router advertisements (SLAAC) or DHCPv6, and ARP is replaced by neighbor discovery (ICMPv6 with multicast). The header has a fixed length of 40 bytes, routers do not fragment, and NAT is in principle unnecessary. For realtime the behaviour is the same as with IPv4; the overhead per packet is 20 bytes larger.
+
+\textbf{ICMP} carries error messages and diagnostics of the IP layer: \emph{destination unreachable} (e.g.\ a UDP datagram to a closed port), \emph{time exceeded} (TTL 0) and echo request/reply (\texttt{ping}). The Wokwi gateway does not forward ICMP, so \texttt{ping} does not work in the simulator; \texttt{ex25} measures round-trip times with UDP and TCP instead.
+
+\textbf{Interactive page.} \netpage{} contains the same calculations as \texttt{ex23} in the browser: a MAC decoder (I/G, U/L, OUI, multicast mapping), a subnet calculator with the bits of address and mask, a routing table with longest prefix match where you can add your own routes, and the translation table of a NAT router with port forwarding.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Local networks and the Internet: NAT and port forwarding}
+\begin{frame}{From the local network to the Internet}
+  \begin{center}
+  \begin{tikzpicture}[font=\scriptsize, n/.style={draw, rounded corners, align=center, minimum height=0.8cm}]
+    \node[n, fill=green!10] (pc) at (0,0.7) {PC\\192.168.1.20};
+    \node[n, fill=green!10] (esp) at (0,-0.7) {ESP32\\192.168.1.50};
+    \node[n, fill=blue!10, minimum width=2.6cm] (r) at (4,0) {NAT router\\LAN 192.168.1.1\\WAN 203.0.113.7};
+    \node[n, fill=orange!10] (srv) at (8.5,0) {server\\93.184.216.34};
+    \draw (pc.east) -- (r.west); \draw (esp.east) -- (r.west);
+    \draw (r.east) -- node[above] {Internet} (srv.west);
+  \end{tikzpicture}
+
+  \footnotesize
+  \begin{tabular}{@{}lll@{}}
+    \toprule inside & outside (router) & remote \\ \midrule
+    192.168.1.50:4123 & 203.0.113.7:61001 & 93.184.216.34:123 (created by the outgoing packet) \\
+    192.168.1.20:7 & 203.0.113.7:8180 & any (static: port forwarding) \\ \bottomrule
+  \end{tabular}
+  \end{center}
+  \begin{itemize}\small
+    \item \textbf{NAT}: the router replaces the private source address and port by its public address and a free port and remembers the pair. Answers are translated back.
+    \item Connections \emph{from outside} have no entry: they are dropped. \textbf{Port forwarding}: a static entry ``public port 8180 $\rightarrow$ 192.168.1.20:7''.
+    \item UDP entries expire after 30--300\,s without traffic: a device that only receives must send keep-alives.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Host-to-network issues}
+  \begin{itemize}
+    \item \textbf{Name resolution}: DNS over UDP, one round trip, then cached. A DNS lookup inside a control loop costs 1--100\,ms and may time out (5\,s). Resolve at start-up.
+    \item \textbf{Address changes}: DHCP lease, Wi-Fi reconnect, NAT entry expired: the peer's address or port may change. Detect (timeout, sequence numbers) and reconnect.
+    \item \textbf{Firewalls} on the host (Windows Defender, \texttt{nftables}) drop unexpected incoming UDP silently.
+    \item \textbf{Several interfaces}: the routing table decides which interface is used; a VPN or Docker bridge may take the route.
+    \item \textbf{In the host}: interrupt coalescing in the network card (adds 10--100\,\textmu s), offloads (segmentation/receive aggregation, more throughput, more latency), power saving of CPU and network card.
+    \item \textbf{Wokwi}: the simulated ESP32 sits behind the Wokwi gateway (NAT). VS Code: the PC is \texttt{host.wokwi.internal}, port forwarding in \texttt{wokwi.toml}.
+  \end{itemize}
+\end{frame}
+
+\scriptonly{%
+Almost every embedded device sits in a private network behind a router that translates addresses (network address translation, more exactly NAPT, which also translates ports). For outgoing connections this is invisible: the router creates an entry when the first packet leaves and translates the answers back. For incoming connections there is no entry and the packet is dropped; this is why a device in a home network cannot be reached from the Internet without port forwarding, and why IoT devices usually open a connection to a server (MQTT broker, cloud) and keep it open instead of waiting to be contacted. For UDP the router cannot see the end of a ``connection''; it deletes the entry after an idle timeout, often 30\,s. A device that only listens for UDP commands from outside stops receiving them after that, unless it sends a keep-alive datagram regularly. With mobile networks there is often a second NAT at the provider (carrier-grade NAT, 100.64.0.0/10), and port forwarding is impossible; a VPN or a relay server is then needed.
+
+The Wokwi simulator has the same structure. The simulated ESP32 is in the network 10.13.37.0/24 (10.10.0.0/24 with the public gateway on wokwi.com) behind a gateway that translates its connections. Wokwi for VS Code contains a private gateway that also reaches the PC under the name \texttt{host.wokwi.internal} and forwards ports of the PC to the ESP32:
+\begin{center}
+\texttt{[[net.forward]]}~~\texttt{from = "localhost:8180"}~~\texttt{to = "target:7"}
+\end{center}
+in \texttt{wokwi.toml} makes the TCP echo server of \texttt{ex25} on port~7 of the ESP32 reachable at \texttt{localhost:8180} of the PC: port forwarding exactly as in a home router.
+
+Host-side effects are often larger than the network. Network cards collect several received frames before they raise an interrupt (interrupt coalescing), the Linux kernel processes received packets in batches (NAPI), and segmentation and receive offloads combine many small segments into large ones. All this improves throughput and costs latency; for a realtime receiver it can be reduced with \texttt{ethtool -C} (coalescing) and \texttt{ethtool -K} (offloads). Energy saving states of the CPU add wake-up latencies of up to a few hundred microseconds: in the measurements of \texttt{ex26} below, the median round trip on loopback is about 120\,\textmu s while the minimum is 24\,\textmu s; the difference is mostly the time to wake up the sleeping processes.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Transport layer: ports, sockets, UDP}
+\begin{frame}[fragile]{Ports and sockets}
+  \begin{itemize}
+    \item A connection is identified by the 5-tuple (protocol, source address, source port, destination address, destination port).
+    \item Ports 0--1023 well known (53 DNS, 80 HTTP, 123 NTP, 1883 MQTT, 4840 OPC UA), 49152--65535 ephemeral (chosen by the OS for clients).
+    \item The socket API is the same in C, Python, Rust, on Linux, Windows (Winsock) and lwIP:
+  \end{itemize}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[numbers=none,basicstyle=\ttfamily\scriptsize]
+// UDP receiver (C, lwIP or POSIX)
+int s = socket(AF_INET, SOCK_DGRAM, 0);
+bind(s, (sockaddr *)&addr, sizeof addr);
+recv(s, &msg, sizeof msg, 0);
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=python,numbers=none,basicstyle=\ttfamily\scriptsize]
+# TCP client (Python)
+s = socket.create_connection((host, 5005))
+s.setsockopt(socket.IPPROTO_TCP,
+             socket.TCP_NODELAY, 1)
+s.sendall(msg); reply = s.recv(16)
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{UDP: User Datagram Protocol (RFC 768)}
+  \begin{center}
+  \begin{tikzpicture}[x=0.36cm, y=0.5cm, font=\scriptsize]
+    \foreach \y/\cells in {0/{0/16/source port,16/32/destination port},
+                           1/{0/16/length,16/32/checksum}} {
+      \foreach \a/\b/\t in \cells { \draw (\a,-\y) rectangle (\b,-\y-1); \node at ({(\a+\b)/2},-\y-0.5) {\t}; }
+    }
+  \end{tikzpicture}
+  \end{center}
+  \begin{itemize}
+    \item 8 bytes header. One \texttt{send()} = one datagram = one \texttt{recv()}: message boundaries are kept.
+    \item No connection, no acknowledgment, no retransmission, no ordering, no flow control: a datagram arrives once, or not at all (or, rarely, twice or out of order).
+    \item No hidden waiting: \texttt{send()} returns immediately, nothing is delayed by the protocol.
+    \item Multicast and broadcast: one datagram to many receivers (PTP, DDS discovery, mDNS).
+    \item Typical realtime use: periodic state (setpoints, sensor values), where the newest value replaces the old one and a retransmitted old value would be useless.
+    \item Losses must be handled by the application: sequence number, timestamp, timeout.
+  \end{itemize}
+\end{frame}
+
+\scriptonly{%
+The transport layer brings the data from the IP address of the host to a process: the port number selects the socket. The socket interface (Berkeley sockets, 1983) is the common ground of nearly all systems; lwIP on the ESP32 offers it as well, so the examples use the same calls on the ESP32 and on the PC. On the ESP32 the Arduino classes \texttt{WiFiUDP}, \texttt{WiFiClient} and \texttt{WiFiServer} are thin wrappers around these calls.
+
+UDP adds only ports and a checksum to IP. For realtime communication this simplicity is an advantage: there is no protocol state that can delay a message, and the timing of the sender is the timing on the network. The price is that all reliability is the job of the application. A typical periodic protocol sends a sequence number and a send timestamp with every message; the receiver detects gaps (loss), old messages (reordering) and the age of the data, and a watchdog notices if no message arrives within, say, three periods. This is how most industrial realtime protocols work: PROFINET RT (directly on Ethernet), EtherNet/IP implicit messaging (UDP), OPC UA PubSub (UDP or Ethernet), DDS/RTPS in ROS~2 (UDP), and NTP and PTP for clock synchronization.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Transport layer: TCP}
+\begin{frame}{TCP: Transmission Control Protocol (RFC 9293)}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+      \begin{tikzpicture}[font=\scriptsize, y=0.33cm]
+        \draw[thick] (0,0) -- (0,-11) node[below] {client};
+        \draw[thick] (3.6,0) -- (3.6,-11) node[below] {server};
+        \draw[-{Stealth}] (0,-0.5) -- node[above, sloped] {SYN} (3.6,-1.8);
+        \draw[-{Stealth}] (3.6,-2.0) -- node[above, sloped] {SYN-ACK} (0,-3.3);
+        \draw[-{Stealth}] (0,-3.5) -- node[above, sloped] {ACK + data} (3.6,-4.8);
+        \draw[-{Stealth}] (3.6,-5.0) -- node[above, sloped] {data + ACK} (0,-6.3);
+        \draw[-{Stealth}, red!70!black] (0,-7.0) -- node[above, sloped] {data} (2.0,-7.7);
+        \node[red!70!black] at (2.15,-7.75) {\textbf{x}};
+        \draw[decorate, decoration={brace, amplitude=3pt}] (-0.15,-10.0) -- node[left, align=right] {RTO\\$\ge$200\,ms} (-0.15,-7.0);
+        \draw[-{Stealth}] (0,-10.0) -- node[above, sloped] {retransmission} (3.6,-11.0);
+        \draw[decorate, decoration={brace, amplitude=3pt}] (-0.15,-3.4) -- node[left] {1 RTT} (-0.15,-0.5);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.53\textwidth}
+      \begin{itemize}\small
+        \item Connection: three-way handshake, \emph{one round trip before the first data} (\texttt{ex25}: 38--67\,ms to example.com).
+        \item Reliable, ordered \emph{byte stream}: every byte has a sequence number, the receiver acknowledges (cumulative ACK).
+        \item No message boundaries: two \texttt{send()} of 16 bytes may arrive as one \texttt{recv()} of 32 or as 10 + 22. The application needs \emph{framing} (fixed length, length prefix, delimiter).
+        \item Loss $\Rightarrow$ retransmission after the retransmission timeout (RTO) or after 3 duplicate ACKs (fast retransmit). Following data waits: \emph{head-of-line blocking}.
+        \item Header 20--60 bytes.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Flow control, congestion control, timers}
+  \begin{itemize}
+    \item \textbf{Flow control}: the receiver announces its free buffer (window). Window 0 $\Rightarrow$ the sender stops; \texttt{send()} blocks when the send buffer is full: \emph{back-pressure} into the sending task.
+    \item \textbf{Congestion control}: the sender limits the unacknowledged data to the congestion window \textit{cwnd}: slow start (doubling per RTT), then additive increase; on loss multiplicative decrease (Reno, CUBIC) or a model of rate and RTT (BBR).
+    \item \textbf{Retransmission timeout}: $\text{RTO} = \text{SRTT} + 4 \cdot \text{RTTVAR}$, at least 1\,s by RFC~6298 (Linux: 200\,ms, lwIP: 3\,s initially), doubled after each timeout.
+    \item \textbf{Nagle's algorithm} (RFC~896): a small segment is held back as long as earlier data is unacknowledged.
+    \item \textbf{Delayed ACK}: the receiver waits for a second segment or for data to send back before it acknowledges (Linux 40\,ms minimum, Windows 200\,ms, lwIP: next 250\,ms timer tick).
+    \item Nagle + delayed ACK + ``write, write, read'' $\Rightarrow$ each message waits for the delayed ACK. Cure: \texttt{TCP\_NODELAY}, one write per message.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Nagle meets delayed ACK}
+  \begin{center}
+  \begin{tikzpicture}[font=\scriptsize, y=0.42cm]
+    \draw[thick] (0,0) -- (0,-8.5) node[below] {sender};
+    \draw[thick] (6,0) -- (6,-8.5) node[below] {receiver};
+    \draw[-{Stealth}] (0,-0.5) -- node[above, sloped] {header, 8 bytes: sent at once} (6,-1.3);
+    \node[anchor=east, align=right] at (-0.2,-1.6) {payload, 8 bytes:\\Nagle holds it\\(header unacked)};
+    \node[anchor=west, align=left] at (6.2,-2.4) {header alone is useless:\\receiver waits for the rest;\\ACK delayed};
+    \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (6.15,-1.3) -- node[right, xshift=3pt] {40\,ms (Linux) / up to 250\,ms (lwIP)} (6.15,-6.0);
+    \draw[-{Stealth}] (6,-6.0) -- node[above, sloped] {delayed ACK} (0,-6.8);
+    \draw[-{Stealth}] (0,-7.0) -- node[above, sloped] {payload} (6,-7.8);
+  \end{tikzpicture}
+  \end{center}
+  \begin{itemize}\small
+    \item \texttt{ex26} on Linux: median round trip 129.7\,\textmu s with \texttt{TCP\_NODELAY}, \textbf{41\,ms} with Nagle and two writes.
+    \item \texttt{ex24} on the ESP32: 1.1\,ms vs.\ \textbf{125\,ms average, 244\,ms maximum}.
+  \end{itemize}
+\end{frame}
+
+\scriptonly{%
+TCP turns the unreliable packet service of IP into a reliable byte stream. The handshake agrees on the initial sequence numbers of both directions; from then on every byte is numbered, the receiver acknowledges the next expected byte, and the sender keeps every byte in its send buffer until it has been acknowledged. Lost segments are sent again: either after three duplicate acknowledgments (the receiver has got later segments, fast retransmit, about one RTT) or after the retransmission timeout. The timeout is computed from a smoothed RTT and its variation, with a lower bound that is large compared with LAN round trips: RFC~6298 recommends at least one second, Linux uses 200\,ms. After a timeout the RTO is doubled. A single lost segment on a LAN with an RTT of 0.2\,ms thus delays all following data by 200\,ms, a thousand times the normal delay; this is the main reason why TCP is avoided for hard realtime data.
+
+The timers that make TCP efficient for bulk data are the second problem. Nagle's algorithm reduces the number of small packets (originally the single characters of a remote terminal session): a segment smaller than the maximum segment size is only sent if there is no unacknowledged data in flight; otherwise the data is collected until the ACK arrives. The receiver, for its part, delays its ACK in the hope of sending it together with an answer or of acknowledging two segments at once (RFC~1122: at most 500\,ms, at least every second full segment). Each mechanism alone is harmless. Together, with an application that writes a message in two parts (header, then payload) and then waits for the answer, they wait for each other: the receiver needs the payload before it answers, the sender needs the ACK before it sends the payload. Only the delayed-ACK timer breaks the deadlock. The cure is to write a message with a single \texttt{send()} (build it in a buffer first, or use \texttt{writev()}/\texttt{sendmsg()}) and to switch off Nagle with \texttt{TCP\_NODELAY} for interactive or realtime traffic. Linux also offers \texttt{TCP\_QUICKACK} on the receiving side. Both examples below show the effect in numbers.
+
+Flow control protects the receiver: it announces how much buffer space is free (the receive window), and the sender never has more unacknowledged data in flight. If the receiving process is too slow, its buffer fills, the window closes and the sender's \texttt{send()} blocks as soon as its own send buffer is full. For a realtime sender this is dangerous: a periodic task that calls \texttt{send()} on a TCP socket can be blocked for an unbounded time by a slow peer. Congestion control protects the network: the congestion window starts small (since RFC~6928 ten segments), grows exponentially in slow start and then linearly, and is reduced on loss. A connection that has been idle starts slowly again. QUIC (RFC~9000, the transport of HTTP/3) implements similar mechanisms over UDP, but with independent streams, so a lost packet blocks only its own stream.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Example: sockets between two tasks on the ESP32}
+\begin{frame}{Example \texttt{ex24}: IPC over 127.0.0.1 on the ESP32}
+  \begin{itemize}\small
+    \item Sender (priority 3) every 20\,ms: 16 bytes $\{$seq, $t_\text{send}$, payload$\}$. Receivers (priority 2): latency $= t_\text{recv} - t_\text{send}$.
+    \item DIP 1: UDP/TCP, DIP 2: Nagle + two writes, DIP 3: burst of 16 messages per period, receiver needs 1\,ms each, DIP 4: FreeRTOS queue.
+  \end{itemize}
+  \begin{center}\footnotesize
+  \begin{tabular}{@{}llrrrr@{}}
+    \toprule
+    Load & Transport & lost & latency min & avg & max \\
+    \midrule
+    1 per 20\,ms & FreeRTOS queue & 0 & 75\,\textmu s & 75\,\textmu s & 75\,\textmu s \\
+    & UDP & 0 & 0.77\,ms & 0.78\,ms & 0.79\,ms \\
+    & TCP, \texttt{TCP\_NODELAY} & 0 & 0.84\,ms & 1.12\,ms & 1.68\,ms \\
+    & TCP, Nagle, 2 writes & 0 & 5.7\,ms & 125\,ms & 244\,ms \\
+    \midrule
+    16 per 20\,ms & FreeRTOS queue (32 entries) & 0 & 0.64\,ms & 8.3\,ms & 16\,ms \\
+    & UDP & \textbf{51\,\%} & 2.3\,ms & 8.2\,ms & 12\,ms \\
+    & TCP, \texttt{TCP\_NODELAY} & 0 & \multicolumn{3}{c}{\textbf{1.7--3.2\,s}, send() blocks 1.5\,s} \\
+    \bottomrule
+  \end{tabular}
+  \end{center}
+  \begin{itemize}\small
+    \item Sockets cost 10 times a queue even inside one chip: the stack is a task of its own (lwIP \texttt{tcpip\_thread}), every message passes it.
+  \end{itemize}
+\end{frame}
+
+\scriptonly{%
+\wokwiexample{ex24_loopback_ipc}{Two tasks on one ESP32 communicate over UDP and TCP on 127.0.0.1}{lst:ex24}
+
+Listing~\ref{lst:ex24} opens a UDP socket pair and a TCP connection on the loopback interface of lwIP, and creates a FreeRTOS queue for comparison. All three channels exist at the same time; the sender chooses one by the DIP switches, and a receiver task per channel blocks on its socket or on the queue. The TCP receiver collects exactly 16 bytes before it evaluates a message, because a TCP \texttt{recv()} may return any part of the stream. The table above is from runs with \texttt{wokwi-cli}, three report intervals of two seconds each per setting.
+
+Without load the queue needs 75\,\textmu s from \texttt{xQueueSend()} to the receiving task, UDP about 0.8\,ms and TCP about 1.1\,ms. The difference is the path through lwIP: the socket call passes the message to the lwIP thread (\texttt{tcpip\_thread}), which runs the protocol, puts the packet into the loopback queue, processes it as an incoming packet, and finally wakes up the receiving task. The ESP32 simulation is slower than a real ESP32, so absolute values are not those of hardware, but the ratios are.
+
+With Nagle and two writes per message the average latency jumps to 125\,ms and the maximum to 244\,ms: the second half of every message waits for the delayed ACK, which lwIP sends at the next tick of its 250\,ms TCP timer (\texttt{CONFIG\_LWIP\_TCP\_TMR\_INTERVAL}). The average is half the timer period, because the messages arrive at random phases relative to the timer.
+
+The burst setting overloads the receiver for a moment: 16 messages arrive at once, the receiver needs 1\,ms for each. The queue (32 entries) absorbs the burst, the last message of a burst waits 16\,ms, nothing is lost. UDP loses about half of the datagrams: lwIP accepts only six datagrams per socket in its receive mailbox (\texttt{CONFIG\_LWIP\_UDP\_RECVMBOX\_SIZE}) and drops the rest, silently; the sequence numbers show the gaps. TCP loses nothing, but becomes extremely slow: the loopback interface queues at most eight packets (\texttt{LWIP\_LOOPBACK\_MAX\_PBUFS}), the burst of 16 segments overflows it, the dropped segments are recovered only after the retransmission timeout, and \texttt{send()} blocks the sender for up to 1.5\,s because its send buffer is full of unacknowledged data. With bursts of 7 messages (a test variant of the example) the maximum latency of TCP is about 10\,ms. This is the general pattern: \emph{UDP turns overload into loss, TCP turns loss into delay}, and both happen at buffer limits that are configuration values deep inside the stack.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Example: talking to other hosts}
+\begin{frame}[fragile]{Example \texttt{ex25}: NTP, TCP and echo to the PC}
+  \begin{columns}[T]
+    \begin{column}{0.4\textwidth}
+      \small NTP request/response (UDP port 123):
+      \begin{center}
+      \begin{tikzpicture}[font=\scriptsize, y=0.4cm]
+        \draw[thick] (0,0) -- (0,-5) node[below] {ESP32};
+        \draw[thick] (3,0) -- (3,-5) node[below] {server};
+        \draw[-{Stealth}] (0,-0.5) node[left] {$t_1$} -- (3,-2) node[right] {$T_2$};
+        \draw[-{Stealth}] (3,-2.6) node[right] {$T_3$} -- (0,-4.1) node[left] {$t_4$};
+      \end{tikzpicture}
+      \end{center}
+      \[ \delta = (t_4 - t_1) - (T_3 - T_2) \]
+      \[ \theta = \tfrac{1}{2}\big((T_2 - t_1) + (T_3 - t_4)\big) \]
+    \end{column}
+    \begin{column}{0.58\textwidth}
+\begin{lstlisting}[numbers=none,basicstyle=\ttfamily\scriptsize,frame=none]
+NTP with 107.161.86.210 (UDP port 123)
+  round trip 61.6 ms, server busy 11 us
+  round trip 24.0 ms, server busy 11 us
+  round trip 33.0 ms, server busy 10 us
+  round trip 32.0 ms, server busy 12 us
+TCP example.com (104.20.23.154:80)
+  DNS 5.2 ms, connect (handshake) 34.2 ms
+\end{lstlisting}
+      \begin{itemize}\footnotesize
+        \item Offset $\theta$ assumes a symmetric path: the error is at most $\delta/2$.
+        \item DIP 2 ON (VS Code): echo to \texttt{host.wokwi.internal:5005} every 50\,ms, UDP or TCP (DIP 1).
+        \item TCP echo server on port 7, forwarded from \texttt{localhost:8180}.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\scriptonly{%
+\wokwiexample{ex25_remote_echo}{DNS, NTP, TCP handshake, echo client and server on the ESP32}{lst:ex25}
+
+Example \texttt{ex25} (Listing~\ref{lst:ex25}) first measures what works with any Wokwi gateway: four NTP requests and two TCP connections. NTP is a good example of a realtime protocol over UDP: the client sends its transmit time, the server adds its receive time $T_2$ and its transmit time $T_3$, and the client notes the arrival $t_4$. From the four timestamps follow the round-trip delay $\delta$ without the server's processing time, and the clock offset $\theta$, under the assumption that both directions take the same time. The first request is usually slower than the following ones (ARP, NAT entry, caches on the way). In the simulator the offset grows by about 30\,ms per request: the simulated ESP32 runs slower than real time, so its clock falls behind the server's -- a nice, if unintended, demonstration of why distributed systems need clock synchronization. For realtime networks, NTP's accuracy (milliseconds over the Internet) is not enough; PTP (IEEE~1588, in TSN 802.1AS) timestamps the frames in the network hardware and reaches below 1\,\textmu s in a LAN.
+
+The TCP connection to example.com shows the cost of the handshake: \texttt{connect()} returns after one round trip, between 34 and 67\,ms in our runs, before a single byte of data has been sent. A protocol that opens a new TCP connection per request (HTTP without keep-alive) pays this for every request; with TLS one or two more round trips follow.
+
+The second part needs Wokwi for VS Code, whose built-in gateway connects the simulation to the PC. Start the echo server of \texttt{ex26} on the PC (\texttt{python3 echo\_server.py}), set DIP switch~2 before starting the simulation, and the ESP32 sends a 16-byte message to \texttt{host.wokwi.internal:5005} every 50\,ms, over UDP or (DIP switch~1) over TCP, and prints round-trip statistics and losses every two seconds. In the other direction, \texttt{./rtt\_client tcp localhost 8180} on the PC connects through the port forwarding in \texttt{wokwi.toml} to the echo server on port~7 of the ESP32. Without the private gateway (wokwi.com, wokwi-cli) leave DIP switch~2 off. Note: these two echo parts were built but not run in the VS Code extension when this chapter was written; the NTP and TCP part was run with wokwi-cli. While testing, the cloud simulation used by wokwi-cli repeatedly lost its connection after TCP transfers in certain timing patterns; the example therefore only measures the handshake and waits for socket data in blocking calls.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Interprocess and inter-language communication on one host}
+\begin{frame}{IPC on one host: which channel?}
+  \begin{center}\footnotesize
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{5.3cm}>{\raggedright\arraybackslash}p{4.6cm}@{}}
+    \toprule
+    Channel & Properties & Use \\
+    \midrule
+    Shared memory + lock-free ring & no copy through the kernel, fastest; synchronization is your job & high-rate data between C/C++/Rust processes \\
+    Unix domain socket & stream or datagram, no IP processing, file permissions & local services, Docker, D-Bus, X11/Wayland \\
+    UDP/TCP on 127.0.0.1 & same code as over the network, all languages & first choice for language bridges, simulators \\
+    Pipe, FIFO & byte stream, one direction & parent/child processes \\
+    POSIX message queue & messages with priority, bounded & RT processes on Linux/QNX \\
+    \bottomrule
+  \end{tabular}
+  \end{center}
+  \begin{itemize}\small
+    \item Measured with \texttt{ex26} (C client $\leftrightarrow$ Python server, Linux): minimum round trip UDP 23.6\,\textmu s, TCP 28.4\,\textmu s, Unix socket 16.4\,\textmu s; median about 100--130\,\textmu s; 99\,\% about 1--1.5\,ms; max up to 3.7\,ms.
+    \item Loopback is fast on average, but its tail is the scheduling of the receiving process: use \texttt{SCHED\_FIFO}, CPU affinity, \texttt{mlockall()} for the realtime side.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Inter-language messages: the bytes must match}
+  \begin{columns}[T]
+    \begin{column}{0.47\textwidth}
+\begin{lstlisting}[numbers=none,basicstyle=\ttfamily\scriptsize]
+// C: 16 bytes, fixed layout
+struct msg {
+  uint32_t seq;
+  uint32_t pad;   // explicit padding
+  uint64_t t_ns;
+};
+\end{lstlisting}
+\begin{lstlisting}[style=python,numbers=none,basicstyle=\ttfamily\scriptsize]
+# Python: the same layout
+import struct
+seq, pad, t = struct.unpack("<IIQ", data)
+\end{lstlisting}
+\begin{lstlisting}[style=rust,numbers=none,basicstyle=\ttfamily\scriptsize]
+// Rust
+#[repr(C)]
+struct Msg { seq: u32, pad: u32, t_ns: u64 }
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.51\textwidth}
+      \begin{itemize}\small
+        \item \textbf{Byte order}: x86, ARM, ESP32 are little endian; ``network byte order'' is big endian (\texttt{htons}, \texttt{htonl}, \texttt{"!"} in \texttt{struct}). Decide once, document it.
+        \item \textbf{Alignment, padding}: make padding explicit, use fixed-width types, check \texttt{sizeof}.
+        \item \textbf{Framing} on TCP: fixed length, length prefix or delimiter.
+        \item \textbf{Formats}: raw structs (fast, fragile), CBOR, MessagePack, protobuf (schema, versioning), JSON (readable, slow, variable length).
+        \item \textbf{Middleware}: DDS/ROS~2 (UDP, QoS profiles), ZeroMQ, MQTT (TCP via a broker), OPC UA.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\scriptonly{%
+On one computer the network stack is often used without any network: the user interface in Python, the control loop in C, the data logger in Rust, connected by sockets on the loopback interface. The advantages are that every language has sockets, that the processes can later run on different computers without a change, and that tools like Wireshark can record the traffic. Unix domain sockets avoid the IP and TCP processing and are faster; shared memory is faster still, but needs a synchronization protocol between the processes (a lock-free single-producer single-consumer ring buffer as in Chapter~\ref{sec:patterns} works across processes too). For realtime purposes the decisive figure is not the minimum but the tail, and on a general-purpose system the tail is dominated by the scheduler: the receiving process must be woken up and run. With \texttt{PREEMPT\_RT}, \texttt{SCHED\_FIFO} for the receiving thread, a dedicated CPU and locked memory, the 99.9\,\% latency of loopback communication can be kept in the range of tens of microseconds.
+
+\lstinputlisting[caption={ex26: C client for round-trip measurements (UDP, TCP, TCP with Nagle, Unix socket)},label={lst:ex26c}]{examples/ex26_host_ipc/rtt_client.c}
+\lstinputlisting[style=python,caption={ex26: Python echo server for UDP, TCP and Unix sockets},label={lst:ex26py}]{examples/ex26_host_ipc/echo_server.py}
+
+Listings~\ref{lst:ex26c} and~\ref{lst:ex26py} are the inter-language example: a C client measures round-trip times against a Python server. \texttt{run\_all.sh} compiles the client, starts the servers and runs all modes; the numbers on the slide are from one run on a Linux PC (kernel without realtime configuration, normal scheduling, 2000 messages at 1\,ms period). The client sends with an absolute period (\texttt{clock\_nanosleep} with \texttt{TIMER\_ABSTIME}, as in Chapter~\ref{sec:patterns}) and uses \texttt{CLOCK\_MONOTONIC}, which cannot jump when the wall clock is adjusted. The server collects exactly 16 bytes per TCP message before it answers, otherwise the Nagle case would not show its delay: a server that echoes every fragment at once sends its ACK with the echo and breaks the waiting. The same 16-byte layout is used by the ESP32 in \texttt{ex25}, so the Python server answers C on the PC and C++ on the simulated ESP32 alike; the byte order matches because all three are little endian. A protocol between unknown machines should define the byte order explicitly.
+
+The message layout is the contract between the languages. A C struct has padding that depends on the compiler and the platform; making it explicit (\texttt{pad}) and checking the size (\texttt{static\_assert(sizeof(Msg) == 16)} in \texttt{ex24}) prevents surprises. Python's \texttt{struct} module and Rust's \texttt{\#[repr(C)]} reproduce such a layout. Self-describing formats (JSON, CBOR, MessagePack) or schema-based ones (protobuf, FlatBuffers) are safer when the message evolves; for hard realtime the size and the parsing time of a message must be bounded, which favours fixed-size binary formats.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Buffering, latency and load}
+\begin{frame}{Where packets wait}
+  \begin{center}
+  \begin{tikzpicture}[font=\scriptsize, q/.style={draw, minimum width=1.5cm, minimum height=0.6cm, align=center, fill=yellow!15}]
+    \node[q] (a) at (0,0) {app\\send()};
+    \node[q] (b) at (2.1,0) {socket\\send buffer};
+    \node[q] (c) at (4.2,0) {qdisc +\\NIC ring};
+    \node[q] (d) at (6.3,0) {switch\\output queue};
+    \node[q] (e) at (8.4,0) {NIC ring +\\socket rcv buf};
+    \node[q] (f) at (10.5,0) {app\\recv()};
+    \foreach \x/\y in {a/b,b/c,c/d,d/e,e/f} \draw[-{Stealth}] (\x) -- (\y);
+  \end{tikzpicture}
+  \end{center}
+  \begin{itemize}\small
+    \item Every queue adds waiting time $\approx$ queue length / service rate. Full queue: drop (UDP, switches) or block (TCP sender).
+    \item \textbf{Bufferbloat}: large buffers avoid loss but create seconds of delay under load. A 1\,MB buffer in front of a 10\,Mbit/s uplink $\Rightarrow$ 0.8\,s.
+    \item \textbf{Little's law}: mean number in the system $N = \lambda \cdot W$. \textbf{M/M/1}: mean time in system $W = \frac{1}{\mu - \lambda}$, i.e.\ $\frac{1}{1-\rho}$ service times: at 50\,\% load 2, at 90\,\% 10, at 99\,\% 100.
+    \item Small buffers for realtime: \texttt{SO\_RCVBUF}/\texttt{SO\_SNDBUF}, in lwIP \texttt{RECVMBOX\_SIZE}, \texttt{TCP\_SND\_BUF}; for periodic state the newest value matters: a queue of length 1 that is overwritten.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Traffic shaping and priorities}
+  \begin{columns}[T]
+    \begin{column}{0.4\textwidth}
+      \begin{tikzpicture}[font=\scriptsize]
+        \draw[thick] (0,2.2) -- (0,0.8) -- (1.4,0.8) -- (1.4,2.2);
+        \fill[blue!20] (0.02,0.82) rectangle (1.38,1.6);
+        \node at (0.7,1.2) {$\le b$ tokens};
+        \draw[-{Stealth}] (0.7,2.8) node[above] {tokens at rate $r$} -- (0.7,2.0);
+        \draw[-{Stealth}] (-0.6,0.4) node[above right] {packets} -- (2.2,0.4) node[above left] {out};
+        \node[align=center] at (0.7,-0.1) {a packet of $L$ bytes\\needs $L$ tokens};
+      \end{tikzpicture}
+      \[ A(t) \le b + r\,t \]
+    \end{column}
+    \begin{column}{0.58\textwidth}
+      \begin{itemize}\small
+        \item \textbf{Token bucket}: long-term rate $r$, bursts up to $b$. \emph{Shaping} delays excess packets, \emph{policing} drops them.
+        \item Bound for a link with rate $R \ge r$ and latency $T$ (network calculus): delay $\le T + b/R$.
+        \item \textbf{Priorities}: DSCP in IP (e.g.\ 46 EF), PCP in the VLAN tag, \texttt{SO\_PRIORITY} on Linux; strict priority queues in switches and in the Linux qdisc \texttt{mqprio}/\texttt{prio}.
+        \item Linux \texttt{tc}: \texttt{tbf} (token bucket), \texttt{fq\_codel} (fair queueing + active queue management against bufferbloat), \texttt{cbs}, \texttt{taprio}, \texttt{etf} (send at \texttt{SO\_TXTIME}).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Deterministic Ethernet: TSN and industrial protocols}
+  \begin{itemize}\small
+    \item \textbf{Time-Sensitive Networking} (IEEE 802.1): standard Ethernet with guarantees.
+      \begin{itemize}\footnotesize
+        \item 802.1AS: clock synchronization (gPTP), sub-\textmu s.
+        \item 802.1Qbv: \emph{time-aware shaper}: a gate control list opens and closes the 8 queues of a port in a cyclic schedule -- a time-triggered schedule table as in Chapter~\ref{sec:schedulability}, for frames.
+        \item 802.1Qav credit-based shaper (audio/video), 802.1Qbu/802.3br frame preemption, 802.1CB redundancy (FRER), 802.1Qci per-stream policing, 802.1Qcc configuration.
+      \end{itemize}
+    \item \textbf{Industrial Ethernet}: PROFINET RT/IRT (cycle down to 31.25\,\textmu s), EtherCAT (one frame passes all devices, processed on the fly, cycles of 100\,\textmu s and less), EtherNet/IP (UDP), Powerlink, Sercos III; OPC UA PubSub over TSN as vendor-neutral successor.
+    \item Same principle as task scheduling: known periods and sizes, admission control, a schedule computed offline or a shaper with a provable bound.
+  \end{itemize}
+\end{frame}
+
+\scriptonly{%
+Latency under load is a question of queues, and queues are everywhere on the way. The application's socket send buffer, the queueing discipline of the operating system and the transmit ring of the network card on the sender; the output queues of every switch and router; the receive ring and the socket receive buffer on the receiver. As long as the load is low, these queues are empty and the delay is the sum of the serialization and processing times. When a queue starts to fill, every packet waits for all packets in front of it. Queueing theory gives the shape of the curve: for random arrivals and service times (M/M/1) the mean time in the system is $1/(\mu - \lambda)$, the service time multiplied by $1/(1-\rho)$, and it grows without bound as the utilization $\rho$ approaches 1. Realtime networks therefore keep the load of the critical traffic well below the capacity or remove the randomness by scheduling.
+
+Large buffers seem to help, because they reduce loss, but they convert loss into delay. A home router with several megabytes of buffer in front of a slow uplink delays every packet by seconds when a large upload runs, and TCP's congestion control, which only reacts to loss, keeps the buffer full (bufferbloat). Active queue management such as CoDel drops or marks packets when the \emph{waiting time} in the queue exceeds a target (5\,ms), and fair queueing (\texttt{fq\_codel}, the default qdisc of many Linux distributions) gives each flow its own queue, so that a small realtime flow does not wait behind a bulk transfer. For a realtime receiver of periodic state the right buffer is very small: if a value is replaced every period, a backlog of old values is worse than useless. The \texttt{ex24} measurements show both sides: the lwIP receive mailbox of six datagrams drops the rest of a burst, and a burst that exceeds a hidden queue stalls TCP for seconds.
+
+Traffic shaping limits a source so that the network can give guarantees. A token bucket with rate $r$ and depth $b$ lets at most $b + r t$ bytes through in any interval of length $t$; a shaper delays packets that exceed this, a policer drops them. If every source of a link is shaped and the link has the capacity, network calculus gives a hard delay bound: for a server that guarantees rate $R$ after a latency $T$, the delay of a $(b, r)$ flow is at most $T + b/R$. The same reasoning as for task sets applies: known periods (rates) and sizes (bursts), and an admission test before a new flow is accepted. In Linux, \texttt{tc} configures shapers and priority queues; a socket can set its priority with \texttt{SO\_PRIORITY} or the DSCP field with \texttt{IP\_TOS}, and \texttt{SO\_TXTIME} together with the \texttt{etf} qdisc lets an application schedule the transmission time of each packet.
+
+Time-Sensitive Networking brings this into standard Ethernet. All switches and end stations share a clock (802.1AS); the time-aware shaper (802.1Qbv) opens the queue of the realtime traffic only in reserved time windows of a cycle and keeps the other queues closed during these windows, with a guard band so that no large frame is still being sent when the window opens. This is a time-triggered schedule table, like the cyclic executive or ARINC~653 partitions in Chapter~\ref{sec:schedulability}, applied to frames. Frame preemption shortens the guard band, the credit-based shaper bounds the bandwidth of audio and video streams, and FRER sends critical streams over two paths. Linux supports the end-station side with the qdiscs \texttt{taprio}, \texttt{cbs} and \texttt{etf} and hardware timestamping for PTP. The industrial Ethernet protocols reached determinism earlier by other means: EtherCAT sends one frame through all devices of a line, each device reads and writes its part on the fly; PROFINET IRT reserves a part of each cycle in specially built switches.
+}
+
+% ---------------------------------------------------------------------------
+\subsection{Design rules}
+\begin{frame}{Rules for realtime communication}
+  \begin{enumerate}\small
+    \item \textbf{UDP for periodic state}, newest value wins; sequence number + timestamp in every message; a receive timeout of a few periods as a communication watchdog.
+    \item \textbf{TCP for commands, configuration, files}: always \texttt{TCP\_NODELAY}, one \texttt{send()} per message, explicit framing, timeouts on \texttt{connect}, \texttt{send} and \texttt{recv}.
+    \item \textbf{Never block the control loop on the network}: a separate communication task with a queue or an active object between them (Chapter~\ref{sec:patterns}).
+    \item \textbf{Resolve, connect, allocate at start-up}; keep connections open; reconnect with back-off.
+    \item \textbf{Small buffers and bounded queues}; know the buffer limits of the stack (lwIP: \texttt{RECVMBOX\_SIZE}, \texttt{TCP\_SND\_BUF}, loopback pbufs).
+    \item \textbf{Measure the tail}: percentiles and maximum, under load, on the target network (Wi-Fi!).
+    \item \textbf{Deterministic transport where needed}: cable instead of Wi-Fi, priorities (PCP/DSCP), TSN or a fieldbus for hard deadlines.
+  \end{enumerate}
+\end{frame}
+
+\scriptonly{%
+\textbf{Exercises.}
+\begin{enumerate}
+  \item \texttt{ex23}: compute by hand network, broadcast and number of hosts of 172.20.130.9/19 and check the result with the command \texttt{ip} and on \netpage{}. Which of the addresses 172.20.159.255, 172.20.160.1 is in the same subnet?
+  \item \texttt{ex23}: send a datagram to an unused address in the own subnet and to one outside. Explain the ARP table afterwards. What would a TCP \texttt{connect()} to the unused address report, and after what time?
+  \item \texttt{ex24}: why is the average latency with Nagle about half of 250\,ms? Change the sender to one \texttt{send()} of 16 bytes but keep Nagle on. Predict and measure.
+  \item \texttt{ex24}: change \texttt{BURST} so that UDP loses nothing. Which limit did you hit, and how does the result change if the receiver gets a higher priority than the sender?
+  \item \texttt{ex26}: run the measurements on your PC with and without load (e.g.\ \texttt{stress-ng --cpu 0}), then with the client under \texttt{chrt -f 80}. Compare the 99\,\% values.
+  \item A sensor node sends 100 messages of 64 bytes payload per second over UDP. Compute the bit rate on a 100\,Mbit/s Ethernet including all headers, preamble and inter-frame gap, and the worst-case blocking by one maximum-size frame on each of three store-and-forward hops.
+\end{enumerate}
+
+Sources: IEEE 802.3 and 802.11 standards overview (\url{https://www.ieee802.org/}), RFC~768 (UDP), RFC~9293 (TCP), RFC~6298 (RTO), RFC~896 (Nagle), RFC~1122 (delayed ACK), RFC~1918 (private addresses), RFC~5905 (NTP), Linux networking documentation \url{https://docs.kernel.org/networking/}, lwIP options \url{https://www.nongnu.org/lwip/}, Wokwi ESP32 Wi-Fi guide \url{https://docs.wokwi.com/guides/esp32-wifi}, J.-Y.\ Le Boudec, P.\ Thiran, \emph{Network Calculus}, Springer 2001, IEEE 802.1 TSN task group \url{https://1.ieee802.org/tsn/}.
+}
