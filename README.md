@@ -70,6 +70,7 @@ Examples:
   - `ex25_remote_echo`: NTP round trip and offset, TCP handshake time, echo client to the PC (`host.wokwi.internal`) and echo server with port forwarding (Wokwi for VS Code)
   - `ex26_host_ipc`: not a Wokwi example; C client and Python echo server on the PC (UDP, TCP, TCP with Nagle, Unix socket), `run_all.sh`
   - `net_addressing.html`: interactive page (MAC decoder, subnet calculator, longest prefix match, NAT/port forwarding), published at <https://claude.ai/artifact/VqT8USR6z6M9vvYcV8eqF1>
+  - `tcpip_walkthrough.html`: interactive click-through of one HTTP request through a switch and three routers (ARP, DNS, NAT, TCP handshake, data, ACKs, close) with decoded frames and all device tables, published at <https://claude.ai/artifact/5Aqd267tSTAbDKoFTuVuf9>
 - `ex07_time_slicer`: binary time slicer without RTOS (TimerOne library), chapter `03-time-slicer.tex`. D0–D2 = pins 13/12/11 (slot jobs), D3 = pin 10 (ISR active); DIP switch 1 makes slot 2 longer than a time slice. Based on <https://wokwi.com/projects/414976138190111745>.
 
 ## EdSim51 examples (8051 assembler)

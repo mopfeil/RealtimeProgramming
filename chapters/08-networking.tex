@@ -6,6 +6,8 @@
 % one header field in the encapsulation figure: x0, x1, row, colour, text
 \providecommand{\seg}[5]{\draw[fill=#4] (#1,#3) rectangle (#2,#3+0.6); \node at ({(#1+#2)/2},#3+0.3) {#5};}
 \providecommand{\netpage}{\url{https://claude.ai/artifact/VqT8USR6z6M9vvYcV8eqF1}}
+% click-through walk of one HTTP request (examples/tcpip_walkthrough.html)
+\providecommand{\tcppage}{\url{https://claude.ai/artifact/5Aqd267tSTAbDKoFTuVuf9}}
 
 % ---------------------------------------------------------------------------
 \subsection{Why networks in a realtime lecture}
@@ -30,7 +32,7 @@
 \end{frame}
 
 \scriptonly{%
-This chapter follows the packet from the cable to the application: physical layer and Ethernet, addressing and routing with IP, the transport protocols UDP and TCP, and finally what happens to latency when buffers fill up. The examples run on the ESP32 in Wokwi: \texttt{ex23} (MAC and IP addressing, ARP, routing decision), \texttt{ex24} (two tasks that talk over sockets on the ESP32 itself), \texttt{ex25} (DNS, NTP and TCP to hosts in the Internet, echo to the PC, port forwarding) and on the PC: \texttt{ex26} (a C client and a Python server on one host). The page \netpage{} (source: \texttt{examples/net\_addressing.html}, opens in any browser) lets you try the addressing rules interactively (MAC decoder, subnet calculator, longest-prefix-match routing, NAT table).
+This chapter follows the packet from the cable to the application: physical layer and Ethernet, addressing and routing with IP, the transport protocols UDP and TCP, and finally what happens to latency when buffers fill up. The examples run on the ESP32 in Wokwi: \texttt{ex23} (MAC and IP addressing, ARP, routing decision), \texttt{ex24} (two tasks that talk over sockets on the ESP32 itself), \texttt{ex25} (DNS, NTP and TCP to hosts in the Internet, echo to the PC, port forwarding) and on the PC: \texttt{ex26} (a C client and a Python server on one host). The page \netpage{} (source: \texttt{examples/net\_addressing.html}, opens in any browser) lets you try the addressing rules interactively (MAC decoder, subnet calculator, longest-prefix-match routing, NAT table). The page \tcppage{} (source: \texttt{examples/tcpip\_walkthrough.html}) follows one web request frame by frame through a switch and three routers, from ARP and DNS to the last ACK.
 
 The numbers in the table above are orders of magnitude; the measurements later in this chapter fill them in. Two observations matter for everything that follows. First, the average is rarely the problem; the tail is. A Wi-Fi link with a median of 3\,ms may show 100\,ms several times a minute. Second, most of the delay is not on the wire but in queues: in the sender's socket buffer, in the network interface, in every switch and router, and in the receiver until its process is scheduled.
 }
@@ -503,6 +505,17 @@ UDP adds only ports and a checksum to IP. For realtime communication this simpli
   \end{columns}
 \end{frame}
 
+\begin{frame}{One web request, hop by hop}
+  \begin{itemize}
+    \item Interactive page: \tcppage{}
+    \item Laptop in a private LAN $\rightarrow$ switch $\rightarrow$ R1 (NAT) $\rightarrow$ R2 (ISP, DNS) $\rightarrow$ R3 $\rightarrow$ web server.
+    \item 24 steps: routing decision, ARP, DNS over UDP, NAT, SYN / SYN-ACK / ACK, request, response, cumulative ACK, FIN, TIME-WAIT.
+    \item Each step: the frame decoded per layer, rewritten fields highlighted, all device tables (routing, ARP, MAC, NAT, TCP state).
+    \item Per hop: new Ethernet header on every link, TTL $-1$ at every router, IP source and port change only at the NAT router.
+    \item Before the first byte of the answer: ARP, 1 RTT DNS, 1 RTT handshake, 1 RTT request.
+  \end{itemize}
+\end{frame}
+
 \begin{frame}{Flow control, congestion control, timers}
   \begin{itemize}
     \item \textbf{Flow control}: the receiver announces its free buffer (window). Window 0 $\Rightarrow$ the sender stops; \texttt{send()} blocks when the send buffer is full: \emph{back-pressure} into the sending task.
@@ -537,6 +550,8 @@ UDP adds only ports and a checksum to IP. For realtime communication this simpli
 TCP turns the unreliable packet service of IP into a reliable byte stream. The handshake agrees on the initial sequence numbers of both directions; from then on every byte is numbered, the receiver acknowledges the next expected byte, and the sender keeps every byte in its send buffer until it has been acknowledged. Lost segments are sent again: either after three duplicate acknowledgments (the receiver has got later segments, fast retransmit, about one RTT) or after the retransmission timeout. The timeout is computed from a smoothed RTT and its variation, with a lower bound that is large compared with LAN round trips: RFC~6298 recommends at least one second, Linux uses 200\,ms. After a timeout the RTO is doubled. A single lost segment on a LAN with an RTT of 0.2\,ms thus delays all following data by 200\,ms, a thousand times the normal delay; this is the main reason why TCP is avoided for hard realtime data.
 
 The timers that make TCP efficient for bulk data are the second problem. Nagle's algorithm reduces the number of small packets (originally the single characters of a remote terminal session): a segment smaller than the maximum segment size is only sent if there is no unacknowledged data in flight; otherwise the data is collected until the ACK arrives. The receiver, for its part, delays its ACK in the hope of sending it together with an answer or of acknowledging two segments at once (RFC~1122: at most 500\,ms, at least every second full segment). Each mechanism alone is harmless. Together, with an application that writes a message in two parts (header, then payload) and then waits for the answer, they wait for each other: the receiver needs the payload before it answers, the sender needs the ACK before it sends the payload. Only the delayed-ACK timer breaks the deadlock. The cure is to write a message with a single \texttt{send()} (build it in a buffer first, or use \texttt{writev()}/\texttt{sendmsg()}) and to switch off Nagle with \texttt{TCP\_NODELAY} for interactive or realtime traffic. Linux also offers \texttt{TCP\_QUICKACK} on the receiving side. Both examples below show the effect in numbers.
+
+\textbf{Interactive walkthrough.} \tcppage{} follows a single HTTP request from a laptop in a private LAN through a switch, a NAT router, an ISP router and the router of the hoster to a web server, one frame per step: the routing decision, ARP request and reply (with the switch learning and flooding), the DNS query over UDP, the NAT translation in both directions, the three-way handshake with a second ARP exchange on the server LAN, request, response in two segments, cumulative ACK and the four-way close down to TIME-WAIT. For every step the page decodes the frame layer by layer, highlights the fields rewritten on the way (MAC addresses on every link, TTL at every router, source address and port only at the NAT router), and shows the routing tables, ARP caches, MAC table, NAT table and TCP states with sequence numbers of all devices.
 
 Flow control protects the receiver: it announces how much buffer space is free (the receive window), and the sender never has more unacknowledged data in flight. If the receiving process is too slow, its buffer fills, the window closes and the sender's \texttt{send()} blocks as soon as its own send buffer is full. For a realtime sender this is dangerous: a periodic task that calls \texttt{send()} on a TCP socket can be blocked for an unbounded time by a slow peer. Congestion control protects the network: the congestion window starts small (since RFC~6928 ten segments), grows exponentially in slow start and then linearly, and is reduced on loss. A connection that has been idle starts slowly again. QUIC (RFC~9000, the transport of HTTP/3) implements similar mechanisms over UDP, but with independent streams, so a lost packet blocks only its own stream.
 }

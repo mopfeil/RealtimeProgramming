@@ -1,0 +1,395 @@
+<title>TCP/IP Packet Walk</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&family=IBM+Plex+Sans+Condensed:wght@600;700&display=swap">
+<style>
+/* VOICE work: a lecture instrument for the realtime programming course (companion of net_addressing.html)
+   IDEA a network analyser trace: topology on top, the captured frame decoded layer by layer, device tables beside it
+   PICTURE the topology with private LAN, Internet and hoster LAN as colour fields; a token carries each frame along its links
+   COLOUR plain panels on a cool grey ground, one colour per layer: Ethernet violet, ARP orange, IP blue, TCP/UDP teal, application magenta
+   TYPE IBM Plex Sans Condensed titles, IBM Plex Sans text, IBM Plex Mono for addresses
+   LAYOUT laptop: title, wide topology, sticky step bar, then step+frame left and device tables right; phone: vertical topology, everything stacked */
+:root{color-scheme:light dark;
+--bg:light-dark(#f2f4f7,#0f141a);--panel:light-dark(#ffffff,#171f29);--ink:light-dark(#16202b,#e2e8ef);--muted:light-dark(#566375,#98a5b5);
+--line:light-dark(#d4dbe4,#2b3745);--dev:light-dark(#dde3ec,#2a3544);--devtop:light-dark(#eef2f7,#3a4758);--scr:light-dark(#9cc3f0,#2f5f97);
+--l2:light-dark(#6a4cc0,#b39df2);--arp:light-dark(#c0520f,#f5a25e);--l3:light-dark(#1b5fb9,#72aaf5);--l4:light-dark(#0b7a6a,#4fd3bd);--l7:light-dark(#a3307a,#f08ccb);
+--chg:light-dark(#ffefa8,#4d4012);--chgink:light-dark(#6b4e00,#ffe08a);
+--zp:light-dark(#fbf1e5,#211b13);--zi:light-dark(#eaf1fb,#131c28);--zh:light-dark(#e8f5ee,#12211a);
+--zpi:light-dark(#9a5a12,#e0a865);--zii:light-dark(#2d5d9e,#8db6ee);--zhi:light-dark(#1f7448,#7fd0a3);
+--fd:"IBM Plex Sans Condensed","Arial Narrow",system-ui,sans-serif;--fb:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--fm:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 var(--fb);overflow-x:clip;margin:0}
+.band{padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+header{padding-block:28px 14px}
+header .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;align-items:end;justify-content:space-between}
+h1{font-family:var(--fd);font-size:clamp(30px,4.2vw,44px);line-height:1.05;letter-spacing:-.02em;margin:0}
+.lead{margin:8px 0 0;color:var(--muted);max-width:66ch}
+.legend{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:600 13px/1 var(--fb);padding:6px 9px;border-radius:4px;color:var(--c);background:color-mix(in srgb,var(--c) 12%,transparent);border:1px solid color-mix(in srgb,var(--c) 40%,transparent)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px}
+.fig{position:relative;height:340px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+svg text{font:13px var(--fb);paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round}
+svg .mono{font-family:var(--fm)}
+.ctrl{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;margin-top:12px;padding:10px 12px;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;box-shadow:0 1px 0 var(--line)}
+body::before{content:"";position:fixed;top:0;left:0;right:0;height:env(safe-area-inset-top,0px);background:var(--bg);z-index:6}
+.btns{display:flex;gap:6px;align-items:center}
+button{font:600 15px var(--fb);color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;min-height:44px;padding:0 16px;cursor:pointer}
+button:hover{border-color:var(--l3)}
+button:focus-visible{outline:2px solid var(--l3);outline-offset:2px}
+button:active{transform:translateY(1px)}
+button.pri{background:var(--l3);border-color:var(--l3);color:var(--panel)}
+button:disabled{opacity:.4;cursor:default}
+.count{font:600 15px var(--fm);white-space:nowrap}
+.strip{display:flex;flex-wrap:wrap;gap:6px 14px;flex:1 1 420px}
+.ph{display:flex;align-items:center;gap:3px}
+.ph span{font-size:13px;color:var(--muted);margin-right:3px}
+.dot{min-height:30px;min-width:30px;padding:0;font:600 13px var(--fm);border-radius:5px;background:var(--panel)}
+.dot.done{background:color-mix(in srgb,var(--l3) 14%,var(--panel))}
+.dot.cur{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.cols{display:grid;gap:16px;margin-block:16px 40px}
+@media(min-width:980px){.cols{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+.left{display:grid;gap:16px;align-content:start}
+.step{padding:18px 20px}
+.phase{margin:0;font:600 14px var(--fb);color:var(--c,var(--l3))}
+.step h2{font-family:var(--fd);font-size:28px;line-height:1.1;letter-spacing:-.01em;margin:2px 0 10px}
+.step p{margin:0 0 10px;max-width:68ch}
+code,.m{font-family:var(--fm);font-size:.92em}
+.rt{margin-top:12px;padding:10px 14px;border-left:3px solid var(--arp);background:color-mix(in srgb,var(--arp) 8%,transparent);border-radius:0 6px 6px 0}
+.rt b{color:var(--arp)}
+.frame{padding:16px 18px}
+.frame h3,.dev h3{font:700 18px var(--fd);margin:0}
+.sub{color:var(--muted);font-size:14px;margin:2px 0 12px}
+.layer{display:grid;grid-template-columns:118px minmax(0,1fr);border-top:1px solid var(--line)}
+.layer>.ln{padding:8px 10px 8px 0;font:700 14px/1.3 var(--fb);color:var(--c)}
+.layer>.ln small{display:block;font:400 13px var(--fm);color:var(--muted)}
+.fields{display:flex;flex-wrap:wrap;gap:4px 6px;padding:7px 0}
+.f{display:flex;flex-direction:column;padding:3px 8px;border-radius:4px;background:color-mix(in srgb,var(--c) 7%,transparent);border:1px solid color-mix(in srgb,var(--c) 22%,transparent)}
+.f span{font-size:13px;color:var(--muted);line-height:1.3}
+.f b{font:600 14px var(--fm);overflow-wrap:anywhere}
+.f.chg{background:var(--chg);border-color:var(--chgink)}
+.f.chg span{color:var(--chgink)}
+pre.app{margin:7px 0;padding:8px 10px;font:14px/1.45 var(--fm);background:color-mix(in srgb,var(--l7) 7%,transparent);border-radius:4px;overflow-x:auto;white-space:pre}
+.bar{display:flex;height:14px;border-radius:3px;overflow:hidden;margin-top:12px;gap:2px}
+.bar i{display:block;background:var(--c)}
+.bar i.pad{background:repeating-linear-gradient(45deg,var(--line) 0 3px,transparent 3px 6px)}
+.size{font-size:14px;color:var(--muted);margin:6px 0 0}
+.more{font-size:14px;margin:10px 0 0;color:var(--muted)}
+.key{font-size:13px;color:var(--muted);margin:10px 0 0}
+.key mark{background:var(--chg);color:var(--chgink);padding:0 4px;border-radius:3px}
+.devs{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));align-content:start}
+.dev{padding:12px 14px;transition:border-color .2s}
+.dev.wide{grid-column:1/-1}
+.dev.on{border-color:var(--l3);box-shadow:inset 0 3px 0 var(--l3)}
+.dev .sub{margin-bottom:6px}
+.dev h4{font:600 14px var(--fb);margin:10px 0 3px;color:var(--muted)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font:13px/1.35 var(--fm)}
+th{font:600 13px var(--fb);color:var(--muted);text-align:left;padding:3px 8px 3px 0;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:4px 8px 4px 0;border-bottom:1px solid color-mix(in srgb,var(--line) 60%,transparent);white-space:nowrap}
+td.empty{color:var(--muted);font-family:var(--fb);font-style:italic}
+tr.new td{background:var(--chg);color:var(--chgink)}
+tr.hit td{background:color-mix(in srgb,var(--l3) 16%,transparent)}
+tr.hit td:first-child{box-shadow:inset 3px 0 0 var(--l3)}
+.hop th,.hop td{padding:6px 10px 6px 0}
+.hop td.c{background:var(--chg);color:var(--chgink)}
+footer{color:var(--muted);font-size:14px;padding-block:0 32px}
+@media(max-width:600px){.fig{height:640px}.step h2{font-size:24px}.layer{grid-template-columns:1fr}.layer>.ln{padding-bottom:0}.ctrl{gap:8px}.strip{flex-basis:100%}}
+@media(prefers-reduced-motion:reduce){.dev{transition:none}}
+</style>
+
+<header class="band"><div class="wrap">
+  <div>
+    <h1>One web request, hop by hop</h1>
+    <p class="lead">A laptop in a private LAN opens <code>http://lab.example.com/</code>. Click through every frame on the wire: ARP, DNS, NAT, the TCP handshake, data, acknowledgements and the close, across a switch and three routers.</p>
+  </div>
+  <div class="legend">
+    <span class="chip" style="--c:var(--l2)">L2 Ethernet</span><span class="chip" style="--c:var(--arp)">ARP</span><span class="chip" style="--c:var(--l3)">L3 IPv4</span><span class="chip" style="--c:var(--l4)">L4 UDP / TCP</span><span class="chip" style="--c:var(--l7)">L7 DNS / HTTP</span>
+  </div>
+</div></header>
+
+<main class="band"><div class="wrap">
+  <div class="panel"><div class="fig" id="fig"><svg id="svg" role="img" aria-label="Network topology with the current frame"></svg></div></div>
+  <div class="panel ctrl">
+    <div class="btns"><button id="prev" aria-label="Previous step">Back</button><button id="next" class="pri" aria-label="Next step">Next</button><button id="play">Play</button></div>
+    <span class="count" id="count"></span>
+    <nav class="strip" id="strip" aria-label="Steps"></nav>
+  </div>
+  <div class="cols">
+    <div class="left">
+      <section class="panel step" id="step"></section>
+      <section class="panel frame" id="frame"></section>
+    </div>
+    <aside class="devs" id="devs"></aside>
+  </div>
+</div></main>
+<footer class="band"><div class="wrap">Keys: ← → to step, Home / End. Addresses are from the private (RFC 1918) and documentation (RFC 5737) ranges; MAC addresses, ports and sequence numbers are example values (real ISNs are random).</div></footer>
+
+<script>
+{
+const M={PC:'3c:22:fb:1a:07:23',PR:'00:1b:a9:40:11:40',R1l:'98:9b:cb:01:00:01',R1w:'98:9b:cb:01:00:02',R2a:'00:1c:73:02:00:18',R2b:'00:1c:73:02:01:01',R2c:'00:1c:73:02:00:21',R3a:'00:1e:49:03:00:22',R3b:'00:1e:49:03:02:01',DNS:'52:54:00:53:00:53',SV:'52:54:00:80:00:80',BC:'ff:ff:ff:ff:ff:ff',Z:'00:00:00:00:00:00'};
+const N={PC:{n:'Laptop',a:'192.168.1.23',ic:'pc',g:[0,0]},SW:{n:'Switch',a:'layer 2',ic:'sw',g:[1,0]},PR:{n:'Printer',a:'192.168.1.40',ic:'pr',g:[1,1]},
+R1:{n:'R1 home router',a:'NAT',ic:'rt',g:[2,0]},R2:{n:'R2 ISP router',a:'',ic:'rt',g:[3,0]},DNS:{n:'DNS resolver',a:'198.51.100.53',ic:'sv',g:[3,1]},
+R3:{n:'R3 hoster router',a:'',ic:'rt',g:[4,0]},SV:{n:'Web server',a:'192.0.2.80',ic:'sv',g:[5,0]}};
+const E=[['PC','SW','p1'],['SW','PR','p3'],['SW','R1','p2'],['R1','R2','203.0.113.16/30'],['R2','DNS','198.51.100.0/24'],['R2','R3','203.0.113.20/30'],['R3','SV','']];
+const RT={PC:[['192.168.1.0/24','connected','eth0'],['0.0.0.0/0','192.168.1.1','eth0']],
+R1:[['192.168.1.0/24','connected','lan'],['203.0.113.16/30','connected','wan'],['0.0.0.0/0','203.0.113.18','wan']],
+R2:[['203.0.113.16/30','connected','to R1'],['198.51.100.0/24','connected','dns'],['203.0.113.20/30','connected','to R3'],['192.0.2.0/24','203.0.113.22','to R3']],
+R3:[['192.0.2.0/24','connected','lan'],['203.0.113.20/30','connected','to R2'],['0.0.0.0/0','203.0.113.21','to R2']]};
+const INIT={arpPC:[],dnsPC:[],mac:[],arpR1:[['203.0.113.18',M.R2a,'wan']],nat:[],arpR3:[['203.0.113.21',M.R2c,'to R2']],
+tcpC:{State:'CLOSED',Local:'–',Remote:'–','SND.UNA':'–','SND.NXT':'–','RCV.NXT':'–'},
+tcpS:{State:'LISTEN',Local:'192.0.2.80:80',Remote:'*:*','SND.UNA':'–','SND.NXT':'–','RCV.NXT':'–'}};
+const TOK={arp:['var(--arp)'],l7:['var(--l7)'],l4:['var(--l4)']};
+const UP=['PC','SW','R1','R2','R3','SV'],DOWN=[...UP].reverse();
+const OPT='MSS 1460, SACK perm., wscale 7';
+const ethS=(d,s)=>[d,s,'0x0800 IPv4'];
+const toSV=['*'+M.SV,'*'+M.R3b,'0x0800 IPv4'],toPC=['*'+M.PC,'*'+M.R1l,'0x0800 IPv4'];
+const ipUp=['*203.0.113.17','192.0.2.80','*61','6 TCP, DF'],ipDown=['192.0.2.80','*192.168.1.23','*61','6 TCP, DF'];
+const HUP={PC:1,R1:2,R2:3,R3:0},HDN={R3:2,R2:0,R1:0};
+
+const S=[
+{ph:'Start',t:'The setup',p:[],
+x:`<p>The laptop wants <code>http://lab.example.com/</code>. DHCP gave it its address 192.168.1.23/24, the default gateway 192.168.1.1 and the DNS resolver 198.51.100.53. Everything else it has to learn.</p><p>Laptop and printer share a <b>private</b> network behind a switch. R1 connects it to the ISP with one public address, 203.0.113.17. R2 is the ISP's router, with the DNS resolver on one of its links; R3 is the router in front of the web server. The device tables show only what was configured; the caches are empty.</p>`,
+rt:'Every cache that starts empty costs time on the first packet. Watch which steps happen only once.'},
+{ph:'ARP',t:'Routing decision: not on my subnet',p:[],f:['PC'],hit:{PC:1},
+x:`<p>The first packet will be a DNS query to 198.51.100.53. The laptop ANDs the address with its mask: 198.51.100.53 &amp; 255.255.255.0 = 198.51.100.0, which is not its own 192.168.1.0. The destination is not on the link, so the default route applies: send to the gateway 192.168.1.1.</p><p>The <b>IP</b> destination stays 198.51.100.53. Only the <b>Ethernet</b> destination becomes the gateway's MAC address, and that is unknown: ARP cache miss. The DNS query waits in the output queue while the laptop asks.</p>`},
+{ph:'ARP',t:'ARP request: who has 192.168.1.1?',tok:['ARP?','arp'],p:[['PC','SW','R1'],['PC','SW','PR']],
+fr:{link:'Laptop → switch → all ports',eth:[M.BC,M.PC,'0x0806 ARP'],arp:['1 request',M.PC,'192.168.1.23',M.Z,'192.168.1.1']},
+x:`<p>"Who has 192.168.1.1? Tell 192.168.1.23." The frame goes to the broadcast address ff:ff:ff:ff:ff:ff.</p><p>The <b>switch</b> learns: source MAC …07:23 is on port 1. The destination is broadcast, so it floods the frame out of all other ports, 2 and 3. The printer compares the target IP with its own and drops the frame. R1 recognises its address and also stores the sender's mapping, which saves it an ARP request of its own later.</p><p>The 42 bytes are padded to the Ethernet minimum of 60, plus 4 bytes of frame check sequence.</p>`,
+do:s=>{s.mac.push([M.PC,'1','Laptop']);s.arpR1.push(['192.168.1.23',M.PC,'lan'])}},
+{ph:'ARP',t:'ARP reply: 192.168.1.1 is at 98:9b:cb:01:00:01',tok:['ARP','arp'],p:[['R1','SW','PC']],
+fr:{link:'R1 → switch → laptop',eth:[M.PC,M.R1l,'0x0806 ARP'],arp:['2 reply',M.R1l,'192.168.1.1',M.PC,'192.168.1.23']},
+x:`<p>R1 answers with a unicast frame to the laptop. The switch learns R1's MAC on port 2. It already knows the laptop is on port 1, so it forwards the frame there only: no flooding, the printer sees nothing.</p><p>The laptop stores the mapping in its ARP cache and releases the waiting DNS query. The entry ages out after some minutes without use; the next packet then triggers ARP again.</p>`,
+rt:'The first packet to a new neighbour waits one LAN round trip. That is well under a millisecond, but it is jitter. Realtime nodes use static ARP entries or send a packet at start-up to fill the cache.',
+do:s=>{s.mac.push([M.R1l,'2','R1']);s.arpPC.push(['192.168.1.1',M.R1l])}},
+{ph:'DNS',t:'DNS query over UDP',tok:['DNS','l7'],p:[['PC','SW','R1']],
+fr:{link:'Laptop → R1, through the switch',eth:ethS(M.R1l,M.PC),ip:['192.168.1.23','198.51.100.53','64','17 UDP'],udp:['51000','53'],app:['DNS query','id 0x4a1f  flags RD\nQ  lab.example.com  A  IN',33]},
+x:`<p>Now the real packet. Ethernet carries it to the gateway's MAC; IP names the resolver as the final destination. Source port 51000 is a random ephemeral port, 53 is DNS.</p><p>DNS uses <b>UDP</b>: no connection, no handshake, one datagram out and one back. The switch knows both MAC addresses and forwards from port 1 to port 2 only.</p>`,
+rt:'A lost UDP datagram is not retransmitted by the network. The resolver library retries after a timeout of typically 1 to 5 s. Resolve names once at start-up, never inside a control loop.'},
+{ph:'DNS',t:'R1 routes and translates (NAT)',tok:['DNS','l7'],p:[['R1','R2']],hit:{R1:2},
+fr:{link:'R1 → R2, ISP link 203.0.113.16/30',eth:ethS('*'+M.R2a,'*'+M.R1w),ip:['*203.0.113.17','198.51.100.53','*63','17 UDP'],udp:['*40001','53'],app:['DNS query','id 0x4a1f  flags RD\nQ  lab.example.com  A  IN',33]},
+x:`<p>R1 strips the Ethernet header, looks up 198.51.100.53 and finds only the default route via 203.0.113.18. It decrements the TTL (64 → 63) and recomputes the IP header checksum.</p><p>192.168.1.23 is a private address that must not appear in the Internet. <b>NAT</b> replaces it with R1's public address, replaces the port with a free one (40001) and records the mapping. The UDP checksum covers the addresses too and is updated. Finally R1 writes a new Ethernet header for the next link: its WAN MAC as source, R2's MAC (already in its ARP cache) as destination.</p>`,
+do:s=>{s.nat.push(['UDP','192.168.1.23:51000','203.0.113.17:40001','198.51.100.53:53','active, 30 s'])}},
+{ph:'DNS',t:'R2 delivers to the resolver',tok:['DNS','l7'],p:[['R2','DNS']],hit:{R2:1},
+fr:{link:'R2 → DNS resolver, 198.51.100.0/24',eth:ethS('*'+M.DNS,'*'+M.R2b),ip:['203.0.113.17','198.51.100.53','*62','17 UDP'],udp:['40001','53'],app:['DNS query','id 0x4a1f  flags RD\nQ  lab.example.com  A  IN',33]},
+x:`<p>Longest prefix match in R2: 198.51.100.0/24 is directly connected, so there is no next hop. R2 delivers straight to the resolver's MAC. Again only the Ethernet header and the TTL change; the IP addresses stay as R1 left them.</p><p>The resolver never sees 192.168.1.23. For it, the query came from 203.0.113.17.</p>`},
+{ph:'DNS',t:'DNS response: lab.example.com is 192.0.2.80',tok:['DNS','l7'],p:[['DNS','R2','R1']],hit:{R2:0},
+fr:{link:'R2 → R1, as it arrives at R1',eth:ethS('*'+M.R1w,'*'+M.R2a),ip:['198.51.100.53','203.0.113.17','*63','17 UDP'],udp:['53','40001'],app:['DNS response','id 0x4a1f  flags QR RD RA\nQ  lab.example.com  A  IN\nA  lab.example.com  192.0.2.80  TTL 300',49]},
+x:`<p>The resolver has the record cached and answers at once. Otherwise it would first ask the root, the .com and the example.com name servers itself. The laptop matches the response to its query by the transaction ID 0x4a1f and the port pair.</p><p>R2 finds 203.0.113.17 on its directly connected link to R1 and sends the frame there.</p>`},
+{ph:'DNS',t:'R1 translates back to the private address',tok:['DNS','l7'],p:[['R1','SW','PC']],hit:{R1:0},
+fr:{link:'R1 → laptop, through the switch',eth:ethS('*'+M.PC,'*'+M.R1l),ip:['198.51.100.53','*192.168.1.23','*62','17 UDP'],udp:['53','*51000'],app:['DNS response','id 0x4a1f  flags QR RD RA\nQ  lab.example.com  A  IN\nA  lab.example.com  192.0.2.80  TTL 300',49]},
+x:`<p>R1 looks up the destination 203.0.113.17:40001 in its NAT table, finds the entry from step 5 and rewrites the destination back to 192.168.1.23:51000. A packet without a matching entry, such as an unsolicited connection attempt from outside, is dropped here. That is why a device behind NAT cannot be reached from outside without port forwarding.</p><p>The laptop caches lab.example.com → 192.0.2.80 for the record's TTL of 300 s.</p>`,
+do:s=>{s.dnsPC.push(['lab.example.com','192.0.2.80','300 s'])}},
+{ph:'Handshake',t:'SYN: the laptop opens a connection',tok:['SYN','l4'],p:[['PC','SW','R1']],hit:{PC:1},
+fr:{link:'Laptop → R1, through the switch',eth:ethS(M.R1l,M.PC),ip:['192.168.1.23','192.0.2.80','64','6 TCP, DF'],tcp:['49152','80','1000','0','SYN','64240',OPT,12]},
+x:`<p>Now TCP to 192.0.2.80, port 80. Same routing decision as before (not local, use the gateway), but this time the ARP cache hits and the frame leaves at once.</p><p>The SYN carries the initial sequence number (ISN) and the options both sides have to agree on now: maximum segment size, selective acknowledgements and window scaling. DF (don't fragment) is set. The laptop is in <b>SYN-SENT</b> and starts its retransmission timer (initial RTO 1 s, RFC 6298).</p>`,
+rt:'If the SYN is lost, the connection attempt stalls for the full RTO of 1 s, then 2 s, then 4 s. A lost SYN is the worst case for connection setup time.',
+do:s=>{Object.assign(s.tcpC,{State:'SYN-SENT',Local:'192.168.1.23:49152',Remote:'192.0.2.80:80','SND.UNA':'1000','SND.NXT':'1001'})}},
+{ph:'Handshake',t:'R1: route, TTL, new NAT entry for TCP',tok:['SYN','l4'],p:[['R1','R2']],hit:{R1:2},
+fr:{link:'R1 → R2, ISP link',eth:ethS('*'+M.R2a,'*'+M.R1w),ip:['*203.0.113.17','192.0.2.80','*63','6 TCP, DF'],tcp:['*40002','80','1000','0','SYN','64240',OPT,12]},
+x:`<p>The same work as for the DNS query: default route, TTL 64 → 63, NAT. R1 creates a second NAT entry, this time for TCP, and follows the connection's state: it has seen a SYN and will keep the mapping as long as the connection lives.</p><p>Sequence numbers, flags and options pass untouched. Only the port and the TCP checksum change; the checksum covers a pseudo-header with both IP addresses.</p>`,
+do:s=>{s.nat.push(['TCP','192.168.1.23:49152','203.0.113.17:40002','192.0.2.80:80','SYN seen'])}},
+{ph:'Handshake',t:'R2 forwards to the next hop R3',tok:['SYN','l4'],p:[['R2','R3']],hit:{R2:3},
+fr:{link:'R2 → R3, transit link 203.0.113.20/30',eth:ethS('*'+M.R3a,'*'+M.R2c),ip:['203.0.113.17','192.0.2.80','*62','6 TCP, DF'],tcp:['40002','80','1000','0','SYN','64240',OPT,12]},
+x:`<p>R2 has the route 192.0.2.0/24 via 203.0.113.22. The destination is not directly connected, so the frame goes to the next hop: Ethernet destination is R3's MAC, IP destination is still the web server. TTL 63 → 62.</p><p>A path through the real Internet has 10 to 20 such hops, and each one does exactly this.</p>`},
+{ph:'Handshake',t:'R3 needs the server\'s MAC: ARP again',tok:['ARP?','arp'],p:[['R3','SV','R3']],hit:{R3:0},
+fr:{link:'R3 → server LAN, broadcast (the reply comes back unicast)',eth:[M.BC,M.R3b,'0x0806 ARP'],arp:['1 request',M.R3b,'192.0.2.1',M.Z,'192.0.2.80']},
+x:`<p>192.0.2.0/24 is directly connected to R3, so it needs the server's own MAC address. Its ARP cache has no entry, so the SYN waits while R3 asks on the server LAN and the server replies.</p><p>This is the exchange of steps 2 and 3 on a different link. ARP never crosses a router: each link resolves its own next hop.</p>`,
+rt:'The SYN sits in R3\'s queue for this ARP round trip. A router queues only a few packets per unresolved neighbour and drops the rest.',
+do:s=>{s.arpR3.push(['192.0.2.80',M.SV,'lan'])}},
+{ph:'Handshake',t:'The SYN reaches the server',tok:['SYN','l4'],p:[['R3','SV']],hit:{R3:0},
+fr:{link:'R3 → web server',eth:toSV,ip:['203.0.113.17','192.0.2.80','*61','6 TCP, DF'],tcp:['40002','80','1000','0','SYN','64240',OPT,12]},
+x:`<p>After three routers the SYN arrives with TTL 61. The server has a socket in <b>LISTEN</b> on port 80. Its kernel creates a connection entry in <b>SYN-RECEIVED</b>, stores the client's ISN and options and answers with a SYN-ACK. The application is not involved yet.</p><p>Note the remote address the server stores: 203.0.113.17:40002. It only ever sees the NAT address.</p>`,
+do:s=>{Object.assign(s.tcpS,{State:'SYN-RCVD',Remote:'203.0.113.17:40002','RCV.NXT':'1001'})}},
+{ph:'Handshake',t:'SYN-ACK: the server answers',tok:['SYN-ACK','l4'],p:[['SV','R3','R2','R1']],hit:{R3:2,R2:0},
+fr:{link:'R2 → R1, as it arrives at R1',eth:ethS('*'+M.R1w,'*'+M.R2a),ip:['192.0.2.80','203.0.113.17','*62','6 TCP, DF'],tcp:['80','40002','5000','1001','SYN, ACK','65160',OPT,12]},
+x:`<p>The server picks its own ISN, 5000, and acknowledges the client's with ack = 1001. A SYN occupies one sequence number, so the next expected byte is ISN + 1. Each direction of a TCP connection has its own sequence numbers.</p><p>On the way back every router decides again. Here the path is the same; in the Internet it often is not (asymmetric routing), so the delay can differ per direction.</p>`,
+do:s=>{Object.assign(s.tcpS,{'SND.UNA':'5000','SND.NXT':'5001'})}},
+{ph:'Handshake',t:'R1 translates back; laptop is ESTABLISHED',tok:['SYN-ACK','l4'],p:[['R1','SW','PC']],hit:{R1:0},
+fr:{link:'R1 → laptop, through the switch',eth:toPC,ip:['192.0.2.80','*192.168.1.23','*61','6 TCP, DF'],tcp:['80','*49152','5000','1001','SYN, ACK','65160',OPT,12]},
+x:`<p>R1 translates back using the NAT entry and marks the connection as established. The laptop's SYN is acknowledged: it moves to <b>ESTABLISHED</b> and has its first round-trip time sample for the retransmission timer.</p>`,
+do:s=>{Object.assign(s.tcpC,{State:'ESTABLISHED','SND.UNA':'1001','RCV.NXT':'5001'});s.nat[1][4]='established'}},
+{ph:'Handshake',t:'ACK: handshake complete',tok:['ACK','l4'],p:[UP],hit:HUP,
+fr:{link:'R3 → web server, as it arrives',eth:toSV,ip:ipUp,tcp:['*40002','80','1001','5001','ACK','502 (×128 = 64256)']},
+x:`<p>The third segment carries no data and so uses no sequence number: seq stays 1001. When it arrives, the server moves to <b>ESTABLISHED</b> and <code>accept()</code> returns in the application.</p><p>From now on the window is scaled: 502 × 2<sup>7</sup> = 64 256 bytes may be in flight without an acknowledgement. All caches are filled, so this frame crosses all five links without waiting anywhere.</p>`,
+rt:'The handshake costs one full round trip before the first byte of the request can leave. Realtime clients open the connection once and keep it open.',
+do:s=>{Object.assign(s.tcpS,{State:'ESTABLISHED','SND.UNA':'5001'})}},
+{ph:'Data',t:'HTTP request: 76 bytes of data',tok:['GET','l7'],p:[UP],hit:HUP,
+fr:{link:'R3 → web server, as it arrives',eth:toSV,ip:ipUp,tcp:['*40002','80','1001','5001','PSH, ACK','502'],app:['HTTP request','GET / HTTP/1.1\nHost: lab.example.com\nUser-Agent: curl/8.5\nAccept: */*\n',76]},
+x:`<p>Now the payload. The 76 bytes of the HTTP request are numbered 1001 to 1076, so the segment has seq = 1001 and the laptop's next sequence number becomes 1077. PSH asks the receiver to pass the data to the application right away.</p><p>With HTTPS, a TLS 1.3 handshake (one more round trip) would come first and this payload would be encrypted. The TCP and IP headers would look the same.</p>`,
+do:s=>{s.tcpC['SND.NXT']='1077';s.tcpS['RCV.NXT']='1077'}},
+{ph:'Data',t:'HTTP response: two segments back to back',tok:['DATA','l7'],burst:1,p:[DOWN],hit:HDN,
+fr:{link:'R1 → laptop, first of two segments',eth:toPC,ip:ipDown,tcp:['80','*49152','5001','1077','ACK','509'],app:['HTTP response, part 1','HTTP/1.1 200 OK\nContent-Type: text/html\nContent-Length: 1934\n\n<!doctype html><html><head><title>Lab</title> …',1460],
+more:'Second segment: seq 6461, 540 bytes, flags PSH, ACK. Together bytes 5001 to 7000.'},
+x:`<p>The response is 2000 bytes, more than one segment can carry (MSS 1460). The server sends two segments without waiting in between: seq 5001 with 1460 bytes, seq 6461 with 540 bytes. Its initial congestion window allows ten (RFC 6928).</p><p>There is no separate ACK for the request: ack = 1077 rides along on the data (piggybacking). The 1514-byte frame is the largest that Ethernet carries: 1500 bytes of IP (the MTU) plus 14 bytes of header.</p>`,
+do:s=>{s.tcpS['SND.NXT']='7001';Object.assign(s.tcpC,{'SND.UNA':'1077','RCV.NXT':'7001'})}},
+{ph:'Data',t:'Cumulative ACK for both segments',tok:['ACK','l4'],p:[UP],hit:HUP,
+fr:{link:'R3 → web server, as it arrives',eth:toSV,ip:ipUp,tcp:['*40002','80','1077','7001','ACK','501']},
+x:`<p>One ACK for both segments: "I have everything up to byte 7000, send 7001 next." TCP acknowledges bytes, not segments.</p><p>The laptop sends it immediately because it received two full segments. After a single segment it may delay the ACK (up to 40 ms on Linux, 200 ms on Windows), hoping to piggyback it on data.</p><p>Had the first segment been lost, the laptop would answer the second with ack = 5001 and a SACK block 6461–7001, and the server would resend only the missing segment, after three duplicate ACKs or when its RTO expires.</p>`,
+rt:'Delayed ACK on the receiver plus the Nagle algorithm on the sender can add 40 to 200 ms to small request/response exchanges. Realtime sockets set TCP_NODELAY (and TCP_QUICKACK on Linux).',
+do:s=>{s.tcpS['SND.UNA']='7001'}},
+{ph:'Close',t:'FIN from the laptop',tok:['FIN','l4'],p:[UP],hit:HUP,
+fr:{link:'R3 → web server, as it arrives',eth:toSV,ip:ipUp,tcp:['*40002','80','1077','7001','FIN, ACK','501']},
+x:`<p>The laptop is done and calls <code>close()</code>. Like the SYN, its FIN occupies one sequence number, 1077. State <b>FIN-WAIT-1</b>.</p><p>On the server the application's next <code>read()</code> returns 0: end of stream. The server is in <b>CLOSE-WAIT</b> until its application closes too. Each direction closes separately; until then the server could still send.</p>`,
+do:s=>{Object.assign(s.tcpC,{State:'FIN-WAIT-1','SND.NXT':'1078'});Object.assign(s.tcpS,{State:'CLOSE-WAIT','RCV.NXT':'1078'})}},
+{ph:'Close',t:'ACK + FIN from the server in one segment',tok:['FIN','l4'],p:[DOWN],hit:HDN,
+fr:{link:'R1 → laptop, as it arrives',eth:toPC,ip:ipDown,tcp:['80','*49152','7001','1078','FIN, ACK','509']},
+x:`<p>The server application closes as well, so the kernel combines the ACK of the laptop's FIN (ack = 1078) with its own FIN (seq 7001) in one segment. The server waits in <b>LAST-ACK</b>.</p><p>The laptop receives the ACK of its FIN and the server's FIN together and goes straight to <b>TIME-WAIT</b>.</p>`,
+do:s=>{Object.assign(s.tcpS,{State:'LAST-ACK','SND.NXT':'7002'});Object.assign(s.tcpC,{State:'TIME-WAIT','SND.UNA':'1078','RCV.NXT':'7002'})}},
+{ph:'Close',t:'The last ACK',tok:['ACK','l4'],p:[UP],hit:HUP,
+fr:{link:'R3 → web server, as it arrives',eth:toSV,ip:ipUp,tcp:['*40002','80','1078','7002','ACK','501']},
+x:`<p>The server receives the last ACK and deletes the connection: <b>CLOSED</b>. The laptop keeps it in TIME-WAIT for 2 × MSL (60 s on Linux), so that a delayed duplicate of this connection cannot be taken for data of a new connection with the same addresses and ports.</p><p>R1 has seen both FINs and shortens the NAT entry's timeout. After that, public port 40002 is free again.</p>`,
+rt:'A client that opens and closes a connection for every message piles up TIME-WAIT entries and NAT mappings. Another reason to keep connections open.',
+do:s=>{Object.assign(s.tcpS,{State:'CLOSED','SND.UNA':'7002'});s.nat[1][4]='closing, 120 s'}},
+{ph:'Summary',t:'What changes at each hop',p:[],sum:1,
+x:`<p>The request took 4 ARP frames, 2 DNS datagrams and 10 TCP segments. Before the first byte of the response arrived, the laptop waited for one ARP exchange on the LAN, one DNS round trip, one round trip for the handshake and one for the request itself; R3 added one ARP round trip on the server LAN.</p><p>The table follows the SYN. The Ethernet header is rebuilt on every link, the TTL drops by one per router, and the IP source and port change exactly once: at the NAT router, the edge of the private network.</p>`,
+rt:'Rules for realtime traffic over IP: fill ARP and DNS caches at start-up, keep TCP connections open, set TCP_NODELAY, and keep in mind that every queue on the path (switch, NAT, routers) adds delay that you do not control.'}
+];
+const PH=['Start','ARP','DNS','Handshake','Data','Close','Summary'];
+
+const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clone=o=>JSON.parse(JSON.stringify(o));
+const ST=[];{let s=clone(INIT);S.forEach(st=>{st.do&&st.do(s);ST.push(clone(s))})}
+const svg=document.getElementById('svg'),fig=document.getElementById('fig');
+let cur=0,pos={},raf=0,animT0=0,animDur=1,playing=0,timer=0;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)');
+
+function icon(t){
+ const st='stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"';
+ if(t==='pc')return `<rect x="-19" y="-17" width="38" height="25" rx="2" fill="var(--dev)" ${st}/><rect x="-15" y="-13" width="30" height="17" fill="var(--scr)"/><path d="M-25 10h50l-4 6h-42z" fill="var(--devtop)" ${st}/>`;
+ if(t==='pr')return `<rect x="-12" y="-19" width="24" height="12" fill="var(--panel)" ${st}/><rect x="-21" y="-8" width="42" height="18" rx="3" fill="var(--dev)" ${st}/><rect x="-12" y="5" width="24" height="11" fill="var(--panel)" ${st}/><circle cx="14" cy="-2" r="2" fill="var(--l4)"/>`;
+ if(t==='sw'){let p='';for(let i=0;i<6;i++)p+=`<rect x="${-21+i*7}" y="-2" width="5" height="5" fill="var(--devtop)" stroke="var(--ink)" stroke-width=".8"/><circle cx="${-18.5+i*7}" cy="-6" r="1.4" fill="${i<3?'var(--l4)':'var(--line)'}"/>`;return `<rect x="-27" y="-11" width="54" height="21" rx="3" fill="var(--dev)" ${st}/>${p}`}
+ if(t==='rt')return `<path d="M-21 -5v11a21 8 0 0 0 42 0v-11" fill="var(--dev)" ${st}/><ellipse cx="0" cy="-5" rx="21" ry="8" fill="var(--devtop)" ${st}/><path d="M-11-5h22M5-8l6 3-6 3M-5-8l-6 3 6 3" fill="none" stroke="var(--l3)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`;
+ let r=`<rect x="-15" y="-21" width="30" height="42" rx="3" fill="var(--dev)" ${st}/>`;for(let i=0;i<3;i++)r+=`<line x1="-10" x2="5" y1="${-12+i*11}" y2="${-12+i*11}" stroke="var(--ink)" stroke-width="1.2"/><circle cx="9" cy="${-12+i*11}" r="1.8" fill="var(--l4)"/>`;return r;
+}
+function nodesOf(st){const s=new Set(st.f||[]);st.p.forEach(p=>p.forEach(n=>s.add(n)));return s}
+function edgesOf(st){const s=new Set();st.p.forEach(p=>{for(let i=1;i<p.length;i++)s.add([p[i-1],p[i]].sort().join('-'))});return s}
+
+function draw(){
+ const W=fig.clientWidth,H=fig.clientHeight,vert=W<600,st=S[cur],tc=st.tok?TOK[st.tok[1]][0]:'var(--l3)';
+ if(!vert){const m=Math.max(56,W*.065),dx=(W-2*m)/5;for(const k in N){const[g,r]=N[k].g;pos[k]=[m+g*dx,r?H*.8:H*.38]}}
+ else{const dy=(H-120)/5;for(const k in N){const[g,r]=N[k].g;pos[k]=[r?W-62:W*.52,58+g*dy]}}
+ const P=pos,act=nodesOf(st),ae=edgesOf(st);
+ let o='';
+ const z=[[0,P.R1,'zp',vert?'Private LAN':'Private LAN 192.168.1.0/24'],[P.R1,P.R3,'zi','Internet'],[P.R3,0,'zh',vert?'Hoster LAN':'Hoster LAN 192.0.2.0/24']];
+ z.forEach(([a,b,c,l])=>{
+  if(!vert){const x0=a?a[0]:0,x1=b?b[0]:W;o+=`<rect x="${x0}" y="0" width="${x1-x0}" height="${H}" fill="var(--${c})"/><text x="${x0+12}" y="24" fill="var(--${c}i)" font-weight="600">${l}</text>`}
+  else{const y0=a?a[1]:0,y1=b?b[1]:H;o+=`<rect x="0" y="${y0}" width="${W}" height="${y1-y0}" fill="var(--${c})"/><text x="${W-10}" y="${a?y0+44:22}" text-anchor="end" fill="var(--${c}i)" font-weight="600">${l}</text>`}
+ });
+ E.forEach(([a,b,l])=>{const on=ae.has([a,b].sort().join('-'));const[x1,y1]=P[a],[x2,y2]=P[b];
+  o+=`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${on?tc:'var(--line)'}" stroke-width="${on?5:3}" stroke-linecap="round"/>`;
+  if(l&&l[0]==='p'){const d=Math.hypot(x2-x1,y2-y1),ux=(x2-x1)/d,uy=(y2-y1)/d,sx=a==='SW'?x1:x2,sy=a==='SW'?y1:y2,s=a==='SW'?1:-1;
+   const dd=!vert&&b==='PR'?84:40;o+=`<text x="${sx+s*ux*dd+uy*12}" y="${sy+s*uy*dd-ux*12+4}" text-anchor="middle" fill="var(--muted)" class="mono">${l}</text>`}
+  else if(l&&!vert&&(W-112)/5>=150){const mx=(x1+x2)/2,my=(y1+y2)/2;o+=y1===y2?`<text x="${mx}" y="${my-30}" text-anchor="middle" fill="var(--muted)" class="mono">${l}</text>`:`<text x="${x2+10}" y="${y2-34}" fill="var(--muted)" class="mono">${l}</text>`}
+ });
+ for(const k in N){const[x,y]=P[k],n=N[k],side=N[k].g[1];
+  o+=`<g transform="translate(${x},${y})">${act.has(k)?`<circle r="33" fill="${tc}" opacity=".16"/><circle r="33" fill="none" stroke="${tc}" stroke-width="1.5"/>`:''}${icon(n.ic)}</g>`;
+  if(vert&&!side)o+=`<text x="${x-40}" y="${y-2}" text-anchor="end" font-weight="700" fill="var(--ink)">${n.n}</text><text x="${x-40}" y="${y+15}" text-anchor="end" fill="var(--muted)" class="mono">${n.a}</text>`;
+  else o+=`<text x="${x}" y="${y+40}" text-anchor="middle" font-weight="700" fill="var(--ink)">${n.n}</text><text x="${x}" y="${y+56}" text-anchor="middle" fill="var(--muted)" class="mono">${n.a}</text>`;
+ }
+ o+='<g id="toks"></g>';
+ svg.innerHTML=o;
+ const tg=svg.querySelector('#toks');let tk='';
+ if(st.tok){const w=st.tok[0].length*8.6+16;st.p.forEach(()=>{for(let b=0;b<=(st.burst||0);b++)tk+=`<g class="tok"><rect x="${-w/2}" y="-12" width="${w}" height="24" rx="5" fill="${tc}" stroke="var(--panel)" stroke-width="2"/><text y="5" text-anchor="middle" fill="var(--panel)" style="stroke:none" font-weight="700" class="mono">${esc(st.tok[0])}</text></g>`})}
+ tg.innerHTML=tk;
+ place(Math.min(1,(performance.now()-animT0)/animDur));
+}
+function place(p){
+ const st=S[cur],gs=svg.querySelectorAll('.tok');let i=0;
+ st.p.forEach(path=>{for(let b=0;b<=(st.burst||0);b++){const g=gs[i++];if(!g)return;
+  const q=Math.max(0,Math.min(1,p*(1+.25*(st.burst||0))-.25*b)),n=path.length-1,s=q*n,k=Math.min(Math.floor(s),n-1),f=s-k;
+  const[a,c]=[pos[path[k]],pos[path[k+1]]],x=a[0]+(c[0]-a[0])*f,y=a[1]+(c[1]-a[1])*f;
+  g.setAttribute('transform',`translate(${x},${y-(b?0:0)+(b?-26:0)})`)}});
+}
+function animate(){
+ cancelAnimationFrame(raf);const segs=Math.max(1,...S[cur].p.map(p=>p.length-1));
+ animDur=reduce.matches?1:segs*480+(S[cur].burst?400:0);animT0=performance.now()-(reduce.matches?2:0);
+ const tick=t=>{const p=Math.min(1,(t-animT0)/animDur);place(p);if(p<1)raf=requestAnimationFrame(tick)};raf=requestAnimationFrame(tick);
+}
+
+function layers(fr){
+ const pl=fr.app?fr.app[2]:0,th=fr.tcp?20+(fr.tcp[7]||0):0,l4=fr.udp?8+pl:fr.tcp?th+pl:0,ipl=fr.ip?20+l4:0,fl=14+(fr.arp?28:ipl),pad=Math.max(0,60-fl);
+ const L=[{c:'l2',n:'Ethernet II',sz:'14 B',f:[['Dst MAC',fr.eth[0]],['Src MAC',fr.eth[1]],['EtherType',fr.eth[2]]]}];
+ if(fr.arp)L.push({c:'arp',n:'ARP',sz:'28 B',f:[['Opcode',fr.arp[0]],['Sender MAC',fr.arp[1]],['Sender IP',fr.arp[2]],['Target MAC',fr.arp[3]],['Target IP',fr.arp[4]]]});
+ if(fr.ip){const tch=fr.ip[2][0]==='*';L.push({c:'l3',n:'IPv4',sz:'20 B',f:[['Src IP',fr.ip[0]],['Dst IP',fr.ip[1]],['TTL',fr.ip[2]],['Protocol',fr.ip[3]],['Total length',ipl],['Header checksum',tch?'*recomputed':'from sender']]})}
+ if(fr.udp)L.push({c:'l4',n:'UDP',sz:'8 B',f:[['Src port',fr.udp[0]],['Dst port',fr.udp[1]],['Length',l4]]});
+ if(fr.tcp){const t=fr.tcp,f=[['Src port',t[0]],['Dst port',t[1]],['Seq',t[2]],['Ack',t[3]],['Flags',t[4]],['Window',t[5]]];if(t[6])f.push(['Options',t[6]]);L.push({c:'l4',n:'TCP',sz:th+' B',f})}
+ if(fr.app)L.push({c:'l7',n:fr.app[0],sz:pl+' B',pre:fr.app[1]});
+ const bar=[['l2',14],[fr.arp?'arp':'l3',fr.arp?28:20]];if(l4)bar.push(['l4',l4-pl]);if(pl)bar.push(['l7',pl]);if(pad)bar.push(['pad',pad]);bar.push(['l2',4]);
+ return{L,bar,fl,pad,tot:fl+pad+4};
+}
+function field([k,v]){v=String(v);const c=v[0]==='*';return `<div class="f${c?' chg':''}"><span>${esc(k)}</span><b>${esc(c?v.slice(1):v)}</b></div>`}
+function frameHTML(st){
+ if(st.sum)return sumHTML();
+ if(!st.fr)return `<h3>No frame on the wire</h3><p class="sub">This step is a decision inside a device. Press Next to send the first frame.</p>`;
+ const fr=st.fr,{L,bar,fl,pad,tot}=layers(fr);
+ const mx=Math.max(...bar.map(b=>b[1]));
+ return `<h3>Frame on the wire</h3><p class="sub">${esc(fr.link)}</p>`+
+ L.map(l=>`<div class="layer" style="--c:var(--${l.c})"><div class="ln">${esc(l.n)}<small>${l.sz}</small></div>${l.pre?`<pre class="app">${esc(l.pre)}</pre>`:`<div class="fields">${l.f.map(field).join('')}</div>`}</div>`).join('')+
+ `<div class="bar">${bar.map(([c,n])=>`<i class="${c==='pad'?'pad':''}" style="--c:var(--${c});flex:${Math.max(n,tot*.05)} 0 0" title="${n} bytes"></i>`).join('')}</div>`+
+ `<p class="size"><b>${tot} bytes</b> on the wire: ${fl} bytes of frame${pad?`, ${pad} bytes padding to the 60-byte minimum`:''}, 4 bytes FCS (plus 8 bytes preamble and 12 bytes gap).</p>`+
+ (fr.more?`<p class="more">${esc(fr.more)}</p>`:'')+
+ `<p class="key"><mark>Highlighted</mark> fields were rewritten on the way from the sender.</p>`;
+}
+function sumHTML(){
+ const R=[['Laptop → R1','R1 lan','Laptop','192.168.1.23','64','49152'],['R1 → R2','R2','R1 wan','*203.0.113.17','*63','*40002'],['R2 → R3','*R3','*R2','203.0.113.17','*62','40002'],['R3 → server','*Server','*R3','203.0.113.17','*61','40002']];
+ const c=v=>v[0]==='*'?`<td class="c">${esc(v.slice(1))}</td>`:`<td>${esc(v)}</td>`;
+ return `<h3>The SYN on its four IP links</h3><p class="sub">IP destination is 192.0.2.80, destination port 80 throughout.</p><div class="scroll"><table class="hop"><thead><tr><th>Link</th><th>Eth dst</th><th>Eth src</th><th>IP src</th><th>TTL</th><th>Src port</th></tr></thead><tbody>${R.map((r,i)=>`<tr><td>${esc(r[0])}</td>${r.slice(1).map(v=>i&&(v==='R2'||v==='R1 wan')?`<td class="c">${v}</td>`:c(v)).join('')}</tr>`).join('')}</tbody></table></div>
+ <p class="key"><mark>Highlighted</mark> = changed against the previous link. The switch changes nothing: it only forwards.</p>`;
+}
+
+const D=[
+ {id:'PC',t:'Laptop',s:'192.168.1.23/24 · MAC …07:23',sec:[{h:'Routing table',c:['Prefix','Next hop','If'],rt:'PC'},{h:'ARP cache',c:['IP','MAC'],k:'arpPC'},{h:'DNS cache',c:['Name','Address','TTL'],k:'dnsPC'},{h:'TCP connection',kv:'tcpC'}]},
+ {id:'SW',t:'Switch',s:'ports 1 laptop, 2 R1, 3 printer',sec:[{h:'MAC address table',c:['MAC','Port','Device'],k:'mac'}]},
+ {id:'R1',t:'R1 home router',wide:1,s:'lan 192.168.1.1 · wan 203.0.113.17',sec:[{h:'Routing table',c:['Prefix','Next hop','If'],rt:'R1'},{h:'ARP cache',c:['IP','MAC','If'],k:'arpR1'},{h:'NAT table',c:['Proto','Inside','Outside','Remote','State'],k:'nat'}]},
+ {id:'R2',t:'R2 ISP router',s:'203.0.113.18 · 198.51.100.1 · 203.0.113.21',sec:[{h:'Routing table',c:['Prefix','Next hop','If'],rt:'R2'}]},
+ {id:'R3',t:'R3 hoster router',s:'203.0.113.22 · lan 192.0.2.1',sec:[{h:'Routing table',c:['Prefix','Next hop','If'],rt:'R3'},{h:'ARP cache',c:['IP','MAC','If'],k:'arpR3'}]},
+ {id:'SV',t:'Web server',s:'192.0.2.80 · MAC …80:80',sec:[{h:'TCP connection',kv:'tcpS'}]}
+];
+function devHTML(){
+ const st=S[cur],now=ST[cur],prev=cur?ST[cur-1]:INIT,act=nodesOf(st);
+ return D.map(d=>`<section class="panel dev${d.wide?' wide':''}${act.has(d.id)?' on':''}"><h3>${d.t}</h3><p class="sub m">${d.s}</p>${d.sec.map(s=>{
+  let rows;
+  if(s.rt){const h=st.hit&&st.hit[s.rt];rows=RT[s.rt].map((r,i)=>`<tr class="${h===i?'hit':''}">${r.map(v=>`<td>${v}</td>`).join('')}</tr>`).join('')}
+  else if(s.kv){const a=now[s.kv],b=prev[s.kv];rows=Object.keys(a).map(k=>`<tr class="${a[k]!==b[k]?'new':''}"><td>${k}</td><td>${esc(a[k])}</td></tr>`).join('');return `<h4>${s.h}</h4><div class="scroll"><table><tbody>${rows}</tbody></table></div>`}
+  else{const pj=new Set(prev[s.k].map(r=>JSON.stringify(r)));rows=now[s.k].length?now[s.k].map(r=>`<tr class="${pj.has(JSON.stringify(r))?'':'new'}">${r.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join(''):`<tr><td class="empty" colspan="${s.c.length}">empty</td></tr>`}
+  return `<h4>${s.h}</h4><div class="scroll"><table><thead><tr>${s.c.map(c=>`<th>${c}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`}).join('')}</section>`).join('');
+}
+
+const strip=document.getElementById('strip');
+strip.innerHTML=PH.map(ph=>`<div class="ph"><span>${ph}</span>${S.map((s,i)=>s.ph===ph?`<button class="dot" data-i="${i}" title="${esc(s.t)}">${i}</button>`:'').join('')}</div>`).join('');
+strip.addEventListener('click',e=>{const b=e.target.closest('.dot');if(b)go(+b.dataset.i)});
+
+function render(){
+ const st=S[cur],c=st.tok?TOK[st.tok[1]][0]:'var(--l3)';
+ document.getElementById('step').innerHTML=`<p class="phase" style="--c:${c}">Step ${cur} · ${st.ph}</p><h2>${st.t}</h2>${st.x}${st.rt?`<div class="rt"><b>Realtime view.</b> ${st.rt}</div>`:''}`;
+ document.getElementById('frame').innerHTML=frameHTML(st);
+ document.getElementById('devs').innerHTML=devHTML();
+ document.getElementById('count').textContent=`Step ${cur} of ${S.length-1}`;
+ document.getElementById('prev').disabled=cur===0;document.getElementById('next').disabled=cur===S.length-1;
+ strip.querySelectorAll('.dot').forEach(b=>{const i=+b.dataset.i;b.className='dot'+(i===cur?' cur':i<cur?' done':'');b.setAttribute('aria-current',i===cur?'step':'false')});
+ draw();animate();
+}
+function go(i,fromHash){
+ cur=Math.max(0,Math.min(S.length-1,i));render();
+ if(!fromHash){try{history.replaceState(null,'','#step-'+cur)}catch(e){}}
+ if(playing&&cur===S.length-1)setPlay(0);
+}
+function setPlay(on){playing=on;clearInterval(timer);document.getElementById('play').textContent=on?'Pause':'Play';
+ if(on){if(cur===S.length-1)go(0);timer=setInterval(()=>go(cur+1),4500)}}
+document.getElementById('prev').onclick=()=>{setPlay(0);go(cur-1)};
+document.getElementById('next').onclick=()=>{setPlay(0);go(cur+1)};
+document.getElementById('play').onclick=()=>setPlay(!playing);
+addEventListener('keydown',e=>{if(e.target.closest('input,textarea'))return;
+ if(e.key==='ArrowRight'){setPlay(0);go(cur+1)}else if(e.key==='ArrowLeft'){setPlay(0);go(cur-1)}else if(e.key==='Home')go(0);else if(e.key==='End')go(S.length-1)});
+const fromHash=()=>{const m=/^#step-(\d+)$/.exec(location.hash);return m?+m[1]:null};
+addEventListener('hashchange',()=>{const h=fromHash();if(h!==null&&h!==cur)go(h,1)});
+const figRO=new ResizeObserver(()=>draw());figRO.observe(fig);
+const start=d=>{const h=fromHash();go(h!==null?h:(d&&d.step)||0,h!==null)};
+window.claude?.hot?.snapshot?.(()=>({step:cur}));
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+}
+</script>
